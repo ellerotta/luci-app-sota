@@ -741,7 +741,6 @@ function status() {
 
 	if (pid) {
 		let px = clash('GET', '/proxies');
-		let cx = clash('GET', '/connections');
 		let all = px?.data?.proxies ?? {};
 		let group = all.auto, sel = all.proxy;
 		st.selected = sel?.now ?? null;
@@ -750,9 +749,6 @@ function status() {
 		st.outbounds = map(filter(sel?.all ?? [], t => t != 'auto'), t => ({
 			tag: t, type: lc(all[t]?.type ?? ''), delay: last_delay(all[t])
 		}));
-		st.rx = cx?.data?.downloadTotal ?? null;
-		st.tx = cx?.data?.uploadTotal ?? null;
-		st.connections = length(cx?.data?.connections ?? []);
 	}
 	return st;
 }
@@ -1028,7 +1024,8 @@ function logs(lines) {
 	let n = +(lines ?? 200);
 	n = (n > 0 && n <= 1000) ? n : 200;
 	let r = run(`logread -e 'sota' | tail -n ${n}`);
-	return { ok: true, lines: r.out != '' ? split(r.out, '\n') : [] };
+	let out = replace(r.out, /\x1b\[[0-9;]*m/g, '');
+	return { ok: true, lines: out != '' ? split(out, '\n') : [] };
 }
 
 const SETTINGS = [ 'mode', 'mixed_port', 'listen_lan', 'stop_podkop', 'log_level', 'dns_remote', 'dns_direct',
@@ -1108,13 +1105,18 @@ function settings_set(values) {
 	if (mode == 'tun' && c.mode != 'tun' && stop != '1' && podkop_state().conflict)
 		return api_error('podkop_conflict', 'podkop is running. Stop or disable it before switching to full tunnel', 0);
 
+	let prev = {};
+	for (let k in keys(set))
+		prev[k] = c[k];
 	uci_set(set);
 
 	let res = { ok: true };
 	if (regen && read_session() && conf().enabled == '1') {
 		let g = gen();
-		if (!g.ok)
+		if (!g.ok) {
+			uci_set(prev);
 			return g;
+		}
 		res.warnings = g.warnings;
 		service('restart');
 		res.restarted = true;
