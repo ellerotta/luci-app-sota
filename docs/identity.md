@@ -91,7 +91,9 @@ writes `brand.json`:
 ```
 
 Install it on the router as `/etc/sota/brand.json`, mode 600. The repository and
-packages never contain these values.
+packages never contain these values. Passing `--actualizer sota-actualizer` (or its
+`.ipk`) also adds the API discovery settings, see [actualizer.md](actualizer.md).
+Values are merged into an existing output file.
 
 The configuration is decrypted as follows, which is what the script does:
 
@@ -107,8 +109,9 @@ client's `release_id` changes and the API starts answering `SIGNATURE_INVALID`.
 
 ## Hook implementation
 
-`nl/` builds `sota-nl`, a static binary installed as `/usr/libexec/sota/sign`
-and `/usr/libexec/sota/open` (it dispatches on its name):
+`nl/` builds `sota-nl`, a static binary installed as `/usr/libexec/sota/sign`,
+`/usr/libexec/sota/open` and `/usr/libexec/sota/actualize` (it dispatches on its
+name):
 
 - `sign`: stdin `{"method","path","body",...}`, stdout
   `{"headers":{"X-Timestamp":...,"X-Signature":...}}`, or `{"headers":{}}` for
@@ -117,6 +120,7 @@ and `/usr/libexec/sota/open` (it dispatches on its name):
 - `open`: stdin raw body, `SOTA_HEADERS_FILE` raw response headers; decrypts
   `x-content-encryption: aes-256-gcm` bodies and passes others through.
 - `hwid`: prints the device id described above.
+- `actualize`: finds the current API base, see [actualizer.md](actualizer.md).
 
 `SOTA_BRAND` overrides the brand file path. Build with `make -C nl` (linux arm v7,
 arm64, amd64, mipsle); `make -C nl test` runs the tests, whose canonical strings were

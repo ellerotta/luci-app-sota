@@ -1,11 +1,12 @@
-// Command sota-nl implements the luci-app-sota signing hooks:
+// Command sota-nl implements the luci-app-sota helper hooks:
 //
-//	sign  stdin {"method","path","body",...} -> stdout {"headers":{...}}
-//	open  stdin sealed body, SOTA_HEADERS_FILE -> stdout plaintext
-//	hwid  prints the Linux-client device id for this machine
+//	sign       stdin {"method","path","body",...} -> stdout {"headers":{...}}
+//	open       stdin sealed body, SOTA_HEADERS_FILE -> stdout plaintext
+//	hwid       prints the Linux-client device id for this machine
+//	actualize  [CURRENT_API_URL] -> stdout {"api","from","checked","hosts"}
 //
-// Installed as /usr/libexec/sota/{sign,open}; the name it is called by picks
-// the command, or the first argument does.
+// Installed as /usr/libexec/sota/{sign,open,actualize}; the name it is
+// called by picks the command, or the first argument does.
 package main
 
 import (
@@ -41,11 +42,15 @@ func runSign(in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
+	secret, err := b.autograph()
+	if err != nil {
+		return err
+	}
 	body := ""
 	if req.Body != nil {
 		body = *req.Body
 	}
-	h := signHeaders([]byte(b.Autograph), req.Method, req.Path, body, now())
+	h := signHeaders(secret, req.Method, req.Path, body, now())
 	if h == nil {
 		h = map[string]string{}
 	}
@@ -86,9 +91,13 @@ func runOpen(in io.Reader, out io.Writer) error {
 }
 
 func main() {
-	cmd := filepath.Base(os.Args[0])
-	if len(os.Args) > 1 {
-		cmd = os.Args[1]
+	cmd, args := filepath.Base(os.Args[0]), os.Args[1:]
+	switch cmd {
+	case "sign", "open", "hwid", "actualize":
+	default:
+		if len(args) > 0 {
+			cmd, args = args[0], args[1:]
+		}
 	}
 	var err error
 	switch cmd {
@@ -101,8 +110,10 @@ func main() {
 		if id, err = machineID(); err == nil {
 			fmt.Println(hwidFrom(id))
 		}
+	case "actualize":
+		err = runActualize(args, os.Stdout)
 	default:
-		err = fmt.Errorf("usage: sota-nl sign|open|hwid")
+		err = fmt.Errorf("usage: sota-nl sign|open|hwid|actualize [CURRENT_API_URL]")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "sota-nl:", err)

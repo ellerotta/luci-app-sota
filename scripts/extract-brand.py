@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-"""Extract the request-signing values from your own Sota Connect Linux client.
+"""Extract the per-release values luci-app-sota needs from your own Sota clients.
 
-Usage: extract-brand.py sota-connect.deb|libninelives.so [-o brand.json]
+Usage: extract-brand.py [sota-connect.deb|libninelives.so]
+                        [--actualizer sota-actualizer|sota-actualizer_*.ipk]
+                        [-o brand.json]
 
-The client library carries an encrypted per-release configuration. This
-script finds it, decrypts it the way the library does at startup
-(XChaCha20-Poly1305), and writes the three values luci-app-sota needs:
-release_id, autograph (request-signing secret) and response_key. Copy the
+The Linux client library carries an encrypted per-release configuration.
+This script finds it, decrypts it the way the library does at startup
+(XChaCha20-Poly1305), and writes release_id, autograph (request-signing
+secret) and response_key. From the official router tool sota-actualizer it
+takes the API discovery settings (stego key, relay path, relay hosts and
+mirrors) into an "actualizer" section. Values are merged into an existing
+output file, so the two sources can be extracted one at a time. Copy the
 result to the router as /etc/sota/brand.json with mode 600. The script holds
 no secrets itself and never touches the network.
 """
 import argparse
+import base64
+import gzip
 import io
 import json
 import os
@@ -20,12 +27,7 @@ import sys
 import tarfile
 
 
-def read_lib(path):
-    data = open(path, 'rb').read()
-    if data[:4] == b'\x7fELF':
-        return data
-    if not data.startswith(b'!<arch>\n'):
-        sys.exit('not a .deb or ELF file')
+def ar_members(data):
     pos = 8
     while pos + 60 <= len(data):
         name = data[pos:pos + 16].strip().decode()
@@ -35,15 +37,36 @@ def read_lib(path):
         if name.startswith('#1/'):
             n = int(name[3:])
             name, body = body[:n].rstrip(b'\0').decode(), body[n:]
-        name = name.rstrip('/')
+        yield name.rstrip('/'), body
+
+
+def from_data_tar(body, member):
+    with tarfile.open(fileobj=io.BytesIO(body)) as t:
+        for m in t.getmembers():
+            if m.name.endswith('/' + member):
+                return t.extractfile(m).read()
+
+
+def read_member(path, member):
+    """The ELF file itself, or `member` from a .deb or .ipk package."""
+    data = open(path, 'rb').read()
+    if data[:4] == b'\x7fELF':
+        return data
+    if data.startswith(b'!<arch>\n'):
+        archives = ar_members(data)
+    elif data[:2] == b'\x1f\x8b':
+        with tarfile.open(fileobj=io.BytesIO(gzip.decompress(data))) as t:
+            archives = [(os.path.basename(m.name), t.extractfile(m).read()) for m in t.getmembers() if m.isfile()]
+    else:
+        sys.exit(f'{path}: not a .deb, .ipk or ELF file')
+    for name, body in archives:
         if name.startswith('data.tar'):
             if name.endswith('.zst'):
-                sys.exit('zstd data archive: unpack the .deb and pass libninelives.so')
-            with tarfile.open(fileobj=io.BytesIO(body)) as t:
-                for m in t.getmembers():
-                    if m.name.endswith('/libninelives.so'):
-                        return t.extractfile(m).read()
-    sys.exit('libninelives.so not found in the package')
+                sys.exit(f'zstd data archive: unpack the package and pass {member}')
+            found = from_data_tar(body, member)
+            if found:
+                return found
+    sys.exit(f'{member} not found in {path}')
 
 
 class Elf:
@@ -82,6 +105,15 @@ class Elf:
             end = self.d.index(b'\0', strtab[4] + st_name)
             if self.d[strtab[4] + st_name:end] == name:
                 return value
+        raise KeyError(name)
+
+    def section(self, name):
+        shstrndx, = struct.unpack_from('<H', self.d, 0x3e)
+        strtab = self.sections[shstrndx][4]
+        for s in self.sections:
+            end = self.d.index(b'\0', strtab + s[0])
+            if self.d[strtab + s[0]:end] == name:
+                return s
         raise KeyError(name)
 
 
@@ -212,22 +244,119 @@ def decrypt_brand(d):
     sys.exit('could not decrypt the brand configuration; unsupported client version')
 
 
+HOST = re.compile(rb'[a-z0-9.-]+\.[a-z]{2,}(:\d+)?')
+URL = re.compile(rb'https://[!-~]+')
+
+
+def actualizer_conf(d):
+    """Reads sota-actualizer's obfuscated settings from its .data section.
+
+    The Go binary keeps five package variables next to each other: a 32-byte
+    mask A, the stego key B, the relay path, the relay hosts and the mirror
+    URLs. Strings and B are XORed with K[i] = A[i] ^ (i + c), repeated (c is
+    0x5a in 0.7.20); the stego key is B ^ K.
+    """
+    if d[4] != 2 or d[5] != 1:
+        sys.exit('sota-actualizer: expected a 64-bit little-endian ELF')
+    elf = Elf(d)
+    try:
+        data = elf.section(b'.data')
+    except KeyError:
+        sys.exit('sota-actualizer: no .data section; unsupported build')
+    base, off, size = data[3], data[4], data[5]
+    words = struct.unpack_from(f'<{size // 8}Q', d, off)
+
+    def blob(ptr, n):
+        try:
+            o = elf.off(ptr)
+        except ValueError:
+            return None
+        return d[o:o + n] if n <= 1 << 16 and o + n <= len(d) else None
+
+    # Slice headers (ptr, len, cap) with len == cap, by address.
+    slices = {}
+    for i in range(len(words) - 2):
+        if 0 < words[i + 1] == words[i + 2] and blob(words[i], words[i + 1]) is not None:
+            slices[base + 8 * i] = (words[i], words[i + 1])
+
+    def unmask(s, k):
+        return bytes(c ^ k[i % len(k)] for i, c in enumerate(s))
+
+    def string_list(hdr, k):
+        ptr, n = hdr
+        arr = blob(ptr, 24 * n)
+        if arr is None:
+            return None
+        out = []
+        for j in range(n):
+            p, ln, cap = struct.unpack_from('<QQQ', arr, 24 * j)
+            s = blob(p, ln) if ln == cap else None
+            if s is None:
+                return None
+            out.append(unmask(s, k))
+        return out
+
+    for a, (pa, na) in slices.items():
+        if na != 32 or slices.get(a + 32, (0, 0))[1] != 32:
+            continue
+        mask, stego = blob(pa, 32), blob(slices[a + 32][0], 32)
+        path_hdr = slices.get(a + 64)
+        if not path_hdr:
+            continue
+        path = blob(*path_hdr)
+        c = mask[0] ^ path[0] ^ ord('/')
+        k = bytes(m ^ ((i + c) & 0xff) for i, m in enumerate(mask))
+        path = unmask(path, k)
+        if not re.fullmatch(rb'/[!-~]+\.png', path):
+            continue
+        hosts = mirrors = None
+        for h in (a + 96, a + 128):
+            items = string_list(slices[h], k) if h in slices else None
+            if items and all(HOST.fullmatch(x) for x in items):
+                hosts = [x.decode() for x in items]
+            elif items and all(URL.fullmatch(x) for x in items):
+                mirrors = [x.decode() for x in items]
+        if hosts is None or mirrors is None:
+            continue
+        return {
+            'stego_key': base64.b64encode(unmask(stego, k)).decode(),
+            'relay_path': path.decode(),
+            'relay_domains': hosts,
+            'mirrors': mirrors,
+        }
+    sys.exit('sota-actualizer: discovery settings not found; unsupported version')
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
-    ap.add_argument('package')
+    ap.add_argument('package', nargs='?', help='Sota Connect .deb or libninelives.so')
+    ap.add_argument('--actualizer', help='sota-actualizer binary or its .ipk')
     ap.add_argument('-o', '--output', default='brand.json')
     args = ap.parse_args()
-    brand = decrypt_brand(read_lib(args.package))
-    ident = brand.get('identity') or {}
-    out = {k: ident.get(k) for k in ('release_id', 'autograph', 'response_key')}
-    if not out['autograph']:
-        sys.exit('this release has no request-signing secret')
-    out.update({k: ident.get(k) for k in ('request_signing', 'install_identity', 'seal_offer')})
+    if not args.package and not args.actualizer:
+        ap.error('give a client package, --actualizer, or both')
+    try:
+        out = json.load(open(args.output))
+    except FileNotFoundError:
+        out = {}
+    if args.package:
+        brand = decrypt_brand(read_member(args.package, 'libninelives.so'))
+        ident = brand.get('identity') or {}
+        if not ident.get('autograph'):
+            sys.exit('this release has no request-signing secret')
+        out.update({k: ident.get(k) for k in ('release_id', 'autograph', 'response_key',
+                                               'request_signing', 'install_identity', 'seal_offer')})
+    if args.actualizer:
+        out['actualizer'] = actualizer_conf(read_member(args.actualizer, 'sota-actualizer'))
     fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w') as f:
         json.dump(out, f, indent=1)
         f.write('\n')
-    print(f"wrote {args.output} for release {out['release_id']}")
+    done = [f"release {out['release_id']}"] if args.package else []
+    if args.actualizer:
+        done.append(f"API discovery ({len(out['actualizer']['relay_domains'])} relay hosts, "
+                    f"{len(out['actualizer']['mirrors'])} mirrors)")
+    print(f"wrote {args.output}: {', '.join(done)}")
 
 
 if __name__ == '__main__':

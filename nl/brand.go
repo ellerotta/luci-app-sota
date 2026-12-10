@@ -11,11 +11,12 @@ import (
 const defaultBrandPath = "/etc/sota/brand.json"
 
 // Brand holds the per-release values extracted from the user's own copy of
-// the Linux client by scripts/extract-brand.py.
+// the Linux client (and sota-actualizer) by scripts/extract-brand.py.
 type Brand struct {
-	ReleaseID   string `json:"release_id"`
-	Autograph   string `json:"autograph"`
-	ResponseKey string `json:"response_key"`
+	ReleaseID   string          `json:"release_id"`
+	Autograph   string          `json:"autograph"`
+	ResponseKey string          `json:"response_key"`
+	Actualizer  *ActualizerConf `json:"actualizer"`
 }
 
 func brandPath() string {
@@ -34,10 +35,14 @@ func loadBrand() (*Brand, error) {
 	if err := json.Unmarshal(raw, &b); err != nil {
 		return nil, fmt.Errorf("brand file: %w", err)
 	}
+	return &b, nil
+}
+
+func (b *Brand) autograph() ([]byte, error) {
 	if b.Autograph == "" {
 		return nil, errors.New("brand file has no autograph")
 	}
-	return &b, nil
+	return []byte(b.Autograph), nil
 }
 
 func (b *Brand) responseKey() ([]byte, error) {
