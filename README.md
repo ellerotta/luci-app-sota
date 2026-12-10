@@ -67,11 +67,28 @@ opkg install sing-box curl kmod-tun rpcd-mod-ucode ucode-mod-fs ucode-mod-uci
 opkg install /tmp/sota-nl_*_<your arch>.ipk /tmp/luci-app-sota_*_all.ipk
 ```
 
-`opkg print-architecture` shows the router's architecture (a Cudy WR3600E on armsr/armv7 is
+`opkg print-architecture` shows the router's architecture (an armv7 router may report
 `arm_cortex-a15_neon-vfpv4`). Then open **Services → Sota**, upload `brand.json` under
 Settings → Client release file and enter the access key. The package's postinst reloads rpcd and clears the LuCI cache.
 For full tunnel with LAN clients, reload the firewall once after installing (`/etc/init.d/firewall reload`)
 so the fw4 drop-in is loaded.
+
+## Builds
+
+GitHub Actions builds every push to `main`, every pull request and every `v*` tag
+([workflow](.github/workflows/build.yml)): Go and adapter tests (with ucode as shipped in
+OpenWrt 24.10 and sing-box 1.12 for schema checks), then the LuCI ipk, the four sota-nl ipks and
+`SHA256SUMS`.
+
+- Every run keeps the packages as the `packages` artifact on its
+  [Actions](https://github.com/ellerotta/luci-app-sota/actions) page; `v*` tags also become a
+  [release](https://github.com/ellerotta/luci-app-sota/releases).
+- Builds from `main` and tags carry a signed build-provenance attestation. Check a download with
+
+  ```sh
+  gh attestation verify luci-app-sota_<version>_all.ipk -R ellerotta/luci-app-sota
+  sha256sum -c SHA256SUMS --ignore-missing
+  ```
 
 ## Build
 

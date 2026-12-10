@@ -1,0 +1,106 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  UCODE_COMMIT: 3f64c8089bf3ea4847c96b91df09fbfcaec19e1d
+  SING_BOX_VERSION: 1.12.22
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: nl/go.mod
+          cache-dependency-path: nl/go.mod
+
+      - name: Go tests
+        run: go test ./...
+        working-directory: nl
+
+      - name: Install ucode (the version in OpenWrt 24.10)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake libjson-c-dev
+          git clone -q https://github.com/jow-/ucode.git /tmp/ucode
+          git -C /tmp/ucode checkout -q "$UCODE_COMMIT"
+          cmake -S /tmp/ucode -B /tmp/ucode/build -DCMAKE_BUILD_TYPE=Release \
+            -DUBUS_SUPPORT=OFF -DUCI_SUPPORT=OFF -DULOOP_SUPPORT=OFF -DRTNL_SUPPORT=OFF \
+            -DNL80211_SUPPORT=OFF -DRESOLV_SUPPORT=OFF -DDIGEST_SUPPORT=OFF -DSOCKET_SUPPORT=OFF
+          sudo cmake --build /tmp/ucode/build --target install -j "$(nproc)"
+          sudo ldconfig
+          ucode -e 'print(require("fs") ? "ucode with fs ok\n" : "")'
+
+      - name: Install sing-box (schema checks in the adapter tests)
+        run: |
+          curl -sSfL "https://github.com/SagerNet/sing-box/releases/download/v${SING_BOX_VERSION}/sing-box-${SING_BOX_VERSION}-linux-amd64.tar.gz" \
+            | tar -xz -C /tmp
+          sudo install -m 0755 "/tmp/sing-box-${SING_BOX_VERSION}-linux-amd64/sing-box" /usr/local/bin/sing-box
+          sing-box version | head -n 1
+
+      - name: Adapter tests
+        run: ucode tests/adapt_test.uc
+
+      - name: Build packages
+        run: |
+          ./build-ipk.sh
+          cd dist && sha256sum -- *.ipk > SHA256SUMS && cat SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: dist/*
+          if-no-files-found: error
+
+  attest:
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: dist
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.ipk
+            dist/SHA256SUMS
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: dist
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --generate-notes --verify-tag
