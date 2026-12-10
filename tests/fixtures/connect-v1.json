@@ -1,0 +1,38 @@
+{
+  "platform": "singbox",
+  "configuration": {
+    "endpoints": [],
+    "outbounds": [
+      { "type": "urltest", "tag": "proxy", "outbounds": ["proxy-1", "proxy-2"],
+        "interval": "12h", "idle_timeout": "12h", "tolerance": 1000 },
+      {
+        "type": "vless", "tag": "proxy-1", "server": "192.0.2.10", "server_port": 443,
+        "uuid": "00000000-0000-4000-8000-000000000010", "flow": "xtls-rprx-vision",
+        "multiplex": {},
+        "transport": {},
+        "tls": {
+          "enabled": true, "server_name": "example.org",
+          "utls": { "enabled": true, "fingerprint": "qq" },
+          "reality": { "enabled": true, "public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA", "short_id": "0a1b2c3d" }
+        }
+      },
+      {
+        "type": "hysteria2", "tag": "proxy-2", "server": "192.0.2.11", "server_port": 443,
+        "password": "placeholder-password-0010",
+        "tls": { "enabled": true, "server_name": "example.net", "alpn": ["h3"] }
+      },
+      { "type": "direct", "tag": "direct" },
+      { "type": "block", "tag": "block" },
+      { "type": "dns", "tag": "dns-out" }
+    ],
+    "route": {
+      "rule_set": [
+        { "type": "remote", "tag": "geoip", "format": "binary", "download_detour": "direct",
+          "url": "https://sotacdn.com/api/v1/public/storage/rule-sets/ru/geoip.srs" },
+        { "type": "remote", "tag": "geosite", "format": "binary", "download_detour": "direct",
+          "url": "https://sotacdn.com/api/v1/public/storage/rule-sets/ru/geosite.srs" }
+      ]
+    }
+  },
+  "expiration_at": null
+}

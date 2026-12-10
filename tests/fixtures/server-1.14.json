@@ -1,0 +1,68 @@
+{
+  "log": { "level": "debug", "output": "kitten_engine.log", "kitten_trace": true },
+  "kitten": { "brand": "sota", "telemetry": { "enabled": true } },
+  "dns": {
+    "servers": [
+      { "tag": "proxy-dns", "type": "udp", "server": "1.1.1.1", "detour": "proxy" },
+      { "tag": "direct-dns", "type": "udp", "server": "1.0.0.1", "kitten_race": true }
+    ],
+    "final": "proxy-dns",
+    "strategy": "ipv4_only",
+    "optimistic": { "enabled": true }
+  },
+  "inbounds": [
+    { "type": "tun", "tag": "tun-in", "address": ["172.19.0.1/30"], "mtu": 1500, "stack": "mixed",
+      "auto_route": true, "kitten_split_plan": "smart" }
+  ],
+  "outbounds": [
+    { "type": "urltest", "tag": "proxy", "outbounds": ["proxy-1", "proxy-2", "proxy-3", "proxy-4"],
+      "url": "https://cp.cloudflare.com/generate_204", "interval": "12h", "tolerance": 1000,
+      "kitten_strategy": "sticky" },
+    {
+      "type": "vless", "tag": "proxy-1", "server": "198.51.100.10", "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000001", "flow": "xtls-rprx-vision",
+      "domain_resolver": "direct-dns",
+      "bind_interface": "wlan0",
+      "tls": {
+        "enabled": true, "server_name": "example.org",
+        "utls": { "enabled": true, "fingerprint": "qq" },
+        "reality": { "enabled": true, "public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+                     "short_id": "0123456789abcdef", "kitten_spider_x": "/" },
+        "certificate_public_key_sha256": ["placeholder"],
+        "ech": { "enabled": false, "query_server_name": "example.org" }
+      },
+      "multiplex": { "enabled": false, "protocol": "h2mux", "kitten_xudp": true }
+    },
+    {
+      "type": "hysteria2", "tag": "proxy-2", "server": "198.51.100.11", "server_port": 443,
+      "password": "placeholder-password-0001",
+      "up_mbps": 50, "down_mbps": 200,
+      "tls": { "enabled": true, "server_name": "example.net", "alpn": ["h3"] },
+      "user_agent": "kittencore-quic-go",
+      "kitten_port_hopping": { "ports": "20000-30000" }
+    },
+    {
+      "type": "vless", "tag": "proxy-3", "server": "198.51.100.12", "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000002",
+      "transport": { "type": "xhttp", "path": "/x", "mode": "packet-up" },
+      "tls": { "enabled": true, "server_name": "example.com" }
+    },
+    {
+      "type": "naive", "tag": "proxy-4", "server": "198.51.100.13", "server_port": 443,
+      "username": "placeholder", "password": "placeholder"
+    },
+    { "type": "direct", "tag": "direct" }
+  ],
+  "endpoints": [
+    { "type": "wireguard", "tag": "wg-ep", "address": ["10.8.0.2/32"], "private_key": "placeholder" }
+  ],
+  "route": {
+    "rules": [
+      { "action": "sniff" },
+      { "protocol": "dns", "action": "hijack-dns" },
+      { "domain": ["example.invalid"], "outbound": "direct" }
+    ],
+    "kitten_smart_route": true,
+    "final": "proxy"
+  }
+}

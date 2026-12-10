@@ -1,0 +1,22 @@
+{
+  "log": { "level": "info" },
+  "outbounds": [
+    { "type": "urltest", "tag": "auto-select", "outbounds": ["proxy-1", "direct"], "interval": "3m", "tolerance": 50 },
+    {
+      "type": "vless", "tag": "proxy-1", "server": "203.0.113.20", "server_port": 443,
+      "uuid": "00000000-0000-4000-8000-000000000003", "flow": "xtls-rprx-vision",
+      "tls": {
+        "enabled": true, "server_name": "example.org",
+        "utls": { "enabled": true, "fingerprint": "firefox" },
+        "reality": { "enabled": true, "public_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA", "short_id": "abcd" }
+      }
+    },
+    {
+      "type": "trojan", "tag": "direct", "server": "203.0.113.21", "server_port": 8443,
+      "password": "placeholder-password-0002",
+      "transport": { "type": "ws", "path": "/ws", "headers": { "Host": "example.org" } },
+      "tls": { "enabled": true, "server_name": "example.org" }
+    },
+    { "type": "direct", "tag": "direct" }
+  ]
+}
