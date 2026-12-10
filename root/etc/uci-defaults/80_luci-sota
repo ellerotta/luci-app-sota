@@ -1,0 +1,7 @@
+#!/bin/sh
+# The access key lives in /etc/config/sota; keep it private.
+chmod 600 /etc/config/sota
+mkdir -p /etc/sota
+chmod 700 /etc/sota
+/etc/init.d/sota enable
+exit 0

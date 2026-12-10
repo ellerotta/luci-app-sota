@@ -1,0 +1,3 @@
+# Let LAN traffic routed into the Sota tunnel pass fw4's forward chain.
+# Matches nothing unless the sota-tun interface exists.
+oifname "sota-tun" counter accept comment "Sota full tunnel"

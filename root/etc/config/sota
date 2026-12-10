@@ -1,0 +1,13 @@
+
+config sota 'main'
+	option enabled '0'
+	option mode 'tun'
+	option mixed_port '2080'
+	option listen_lan '1'
+	option split '1'
+	option split_mode 'bypass'
+	option dns_remote 'udp://1.1.1.1'
+	option dns_direct 'udp://77.88.8.8'
+	option log_level 'warn'
+	option rules_storage 'tmpfs'
+	option rules_interval '24'

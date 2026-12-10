@@ -1,0 +1,35 @@
+#!/usr/bin/ucode
+// SPDX-License-Identifier: MIT
+// Command line front end for the init script, the rule set updater and
+// debugging. Prints JSON; exits 1 when the result is an error.
+
+'use strict';
+
+const core = loadfile('/usr/share/sota/core.uc')();
+
+function usage() {
+	warn('usage: sota-ctl <command> [args]\n' +
+		'  status | profile | locations [refresh] | connect [gate_id] | disconnect\n' +
+		'  gen | prestart | poststop | rules-update [force|stale|missing] | logs [lines]\n');
+	exit(2);
+}
+
+const cmd = ARGV[0], arg = ARGV[1];
+let r;
+
+switch (cmd) {
+case 'status':       r = core.status(); break;
+case 'profile':      r = core.profile(); break;
+case 'locations':    r = core.locations({ refresh: arg == 'refresh' }); break;
+case 'connect':      r = core.connect(arg, { refresh: true }); break;
+case 'disconnect':   r = core.disconnect(); break;
+case 'gen':          r = core.gen(); break;
+case 'prestart':     r = core.prestart(); break;
+case 'poststop':     r = core.poststop(); break;
+case 'rules-update': r = core.rules_update(arg in [ 'force', 'stale', 'missing' ] ? arg : 'missing'); break;
+case 'logs':         r = core.logs(arg); break;
+default:             usage();
+}
+
+printf('%.J\n', r);
+exit(r?.ok === false ? 1 : 0);

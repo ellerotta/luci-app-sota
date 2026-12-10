@@ -28,9 +28,9 @@
     "route": {
       "rule_set": [
         { "type": "remote", "tag": "geoip", "format": "binary", "download_detour": "direct",
-          "url": "https://sotacdn.com/api/v1/public/storage/rule-sets/ru/geoip.srs" },
+          "url": "https://sotacdn.com/api/v2/public/storage/rule-sets/ru/geoip.srs" },
         { "type": "remote", "tag": "geosite", "format": "binary", "download_detour": "direct",
-          "url": "https://sotacdn.com/api/v1/public/storage/rule-sets/ru/geosite.srs" }
+          "url": "https://sotacdn.com/api/v2/public/storage/rule-sets/ru/geosite.srs" }
       ]
     }
   },

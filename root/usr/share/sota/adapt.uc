@@ -32,9 +32,12 @@ const RESERVED_TAGS = {
 	'mixed-in': true, 'mixed-lan': true, 'tun-in': true
 };
 
+// Kept out of the tunnel. No prefix may reach the top of the address space
+// (255.255.255.255, ff00::/8): sing-box 1.12's auto_redirect then fails to
+// build its nftables sets ("netlink receive: file exists").
 const PRIVATE_V4 = [ '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16',
-	'100.64.0.0/10', '169.254.0.0/16', '224.0.0.0/4', '255.255.255.255/32' ];
-const PRIVATE_V6 = [ 'fc00::/7', 'fe80::/10', 'ff00::/8' ];
+	'100.64.0.0/10', '169.254.0.0/16', '224.0.0.0/4' ];
+const PRIVATE_V6 = [ 'fc00::/7', 'fe80::/10' ];
 
 // Field schemas. A value of `1` keeps the field as-is, a string names a
 // nested schema, an object adds a `since` version: { s: 1, since: [1, 13] }.
@@ -321,33 +324,35 @@ function cidr(s) {
 	return index(s, ':') >= 0 ? `${s}/128` : `${s}/32`;
 }
 
-// Splits user domain entries into sing-box rule fields.
-// "example.com" matches the domain and its subdomains, "full:x.com" only
-// the domain, "keyword:foo" any domain containing "foo".
-function domain_fields(list) {
-	let suffix = [], full = [], keyword = [];
-	for (let d in list ?? []) {
-		d = lc(trim(d));
-		if (d == '' || substr(d, 0, 1) == '#')
-			continue;
-		let m;
-		if ((m = match(d, /^full:(.+)$/)))
-			push(full, m[1]);
-		else if ((m = match(d, /^keyword:(.+)$/)))
-			push(keyword, m[1]);
-		else
-			push(suffix, replace(d, /^\*?\./, ''));
-	}
-	let out = {};
-	if (length(full)) out.domain = uniq(full);
-	if (length(suffix)) out.domain_suffix = uniq(suffix);
-	if (length(keyword)) out.domain_keyword = uniq(keyword);
-	return length(out) ? out : null;
+function v4_int(a) {
+	let p = match(a, /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+	return p ? ((+p[1] << 24) | (+p[2] << 16) | (+p[3] << 8) | +p[4]) & 0xffffffff : null;
 }
 
-function ip_fields(list) {
-	let out = uniq(filter(map(list ?? [], cidr), c => c != null));
-	return length(out) ? { ip_cidr: out } : null;
+// Extra single addresses to keep out of the tunnel. Overlapping prefixes make
+// sing-box's auto_redirect nftables sets fail, so drop anything a built-in
+// exclusion already covers.
+function extra_excludes(list) {
+	let out = [];
+	for (let a in list ?? []) {
+		a = trim(`${a}`);
+		let n = v4_int(a), covered = a == '255.255.255.255';
+		if (n == null) {
+			if (!match(a, /^[0-9a-fA-F:]+$/) || index(a, ':') < 0 || match(lc(a), /^(f[cd]|fe[89ab]|ff)/))
+				continue;
+		}
+		else {
+			for (let c in PRIVATE_V4) {
+				let m = split(c, '/'), bits = +m[1];
+				let mask = bits == 0 ? 0 : (0xffffffff << (32 - bits)) & 0xffffffff;
+				if ((n & mask) == (v4_int(m[0]) & mask))
+					covered = true;
+			}
+		}
+		if (!covered)
+			push(out, cidr(a));
+	}
+	return uniq(out);
 }
 
 // opts:
@@ -356,21 +361,23 @@ function ip_fields(list) {
 //   mode                'tun' (default) | 'proxy'
 //   mixed_port          int
 //   listen              [ '127.0.0.1', '<lan ip>' ]
-//   tun                 { name, mtu, stack }
+//   tun                 { name, mtu, stack, exclude: [ addresses kept out of the tunnel ] }
 //   dns                 { remote, direct, strategy }   (spec strings)
-//   final               'proxy' | 'direct'
+//   split               null (everything through Sota) or
+//                       { mode: 'bypass' | 'through', sets: [ { tag, path, kind } ],
+//                         domains: [ 'example.com', … ] }
+//                       bypass: listed traffic goes direct, the rest through Sota
+//                       through: only listed traffic goes through Sota
+//                       domains match themselves and their subdomains
+//                       kind: 'domain' | 'ip'; DNS follows the same split
 //   clash               { port, secret }
 //   log_level           sing-box log level
 //   selected            default member of the 'proxy' selector
-//   rules               { direct: R, proxy: R }
-//                       R = { sets: [ { tag, path, kind } ], domains: [], ips: [] }
-//                       kind: 'domain' | 'ip' | 'mixed'
 // Returns { config, warnings }.
 function build(opts) {
 	let warnings = [];
 	let mode = opts.mode == 'proxy' ? 'proxy' : 'tun';
 	let port = +(opts.mixed_port ?? 2080);
-	let final = opts.final == 'direct' ? 'direct' : 'proxy';
 
 	// Outbounds: selector -> [auto (urltest), nodes...], plus direct.
 	let members = map(opts.proxies, p => p.tag);
@@ -406,53 +413,42 @@ function build(opts) {
 			auto_route: true,
 			auto_redirect: true,
 			strict_route: true,
-			route_exclude_address: [ ...PRIVATE_V4, ...PRIVATE_V6 ]
+			route_exclude_address: [ ...PRIVATE_V4, ...PRIVATE_V6,
+				...extra_excludes(t.exclude) ]
 		});
 	}
 
-	// Rule sets and rules.
-	let rule_set = [], route_rules = [], dns_rules = [];
-	let seen_sets = {};
+	let split = opts.split;
+	let listed = split?.mode == 'through' ? 'proxy' : 'direct';
+	let final = (split && split.mode == 'through') ? 'direct' : 'proxy';
 
-	route_rules = [
+	let rule_set = [], dns_rules = [], tags = [], domainTags = [];
+	for (let s in split?.sets ?? []) {
+		if (!s?.tag || !s?.path || s.tag in tags)
+			continue;
+		push(rule_set, { type: 'local', tag: s.tag, format: 'binary', path: s.path });
+		push(tags, s.tag);
+		if (s.kind != 'ip')
+			push(domainTags, s.tag);
+	}
+
+	let domains = uniq(filter(map(split?.domains ?? [], d => replace(lc(trim(`${d}`)), /^\*?\./, '')),
+		d => match(d, /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,}$/)));
+	let dnsServer = listed == 'direct' ? 'dns-direct' : 'dns-remote';
+
+	let route_rules = [
 		{ action: 'sniff' },
 		{ protocol: 'dns', action: 'hijack-dns' },
 		{ ip_is_private: true, outbound: 'direct' }
 	];
-
-	for (let target in [ 'proxy', 'direct' ]) {
-		let r = opts.rules?.[target] ?? {};
-		let dnsServer = target == 'proxy' ? 'dns-remote' : 'dns-direct';
-
-		let d = domain_fields(r.domains);
-		if (d) {
-			push(route_rules, { ...d, outbound: target });
-			push(dns_rules, { ...d, server: dnsServer });
-		}
-		let ip = ip_fields(r.ips);
-		if (ip)
-			push(route_rules, { ...ip, outbound: target });
-
-		let tags = [], domainTags = [];
-		for (let s in r.sets ?? []) {
-			if (!s?.tag || !s?.path)
-				continue;
-			if (seen_sets[s.tag] && seen_sets[s.tag] != target) {
-				push(warnings, `rule set '${s.tag}' is both direct and proxied; the proxy wins`);
-				continue;
-			}
-			if (!seen_sets[s.tag])
-				push(rule_set, { type: 'local', tag: s.tag, format: 'binary', path: s.path });
-			seen_sets[s.tag] = target;
-			push(tags, s.tag);
-			if (s.kind != 'ip')
-				push(domainTags, s.tag);
-		}
-		if (length(tags))
-			push(route_rules, { rule_set: tags, outbound: target });
-		if (length(domainTags))
-			push(dns_rules, { rule_set: domainTags, server: dnsServer });
+	if (length(domains)) {
+		push(route_rules, { domain_suffix: domains, outbound: listed });
+		push(dns_rules, { domain_suffix: domains, server: dnsServer });
 	}
+	if (length(tags))
+		push(route_rules, { rule_set: tags, outbound: listed });
+	if (length(domainTags))
+		push(dns_rules, { rule_set: domainTags, server: dnsServer });
 
 	// DNS. The direct resolver also resolves proxy server names.
 	let remote = parse_dns(opts.dns?.remote ?? 'udp://1.1.1.1');
@@ -507,5 +503,5 @@ function build(opts) {
 
 return {
 	BASE_VERSION, parse_version, version_ge, extract, parse_dns,
-	domain_fields, ip_fields, build
+	build
 };

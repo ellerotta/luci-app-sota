@@ -72,21 +72,10 @@ function check_config(cfg, what) {
 	fs.unlink(path);
 }
 
-const RULES = {
-	direct: {
-		sets: [
-			{ tag: 'sota-geoip-ru', path: '/tmp/sota-test-rules/sota-geoip-ru.srs', kind: 'ip' },
-			{ tag: 'sota-geosite-ru', path: '/tmp/sota-test-rules/sota-geosite-ru.srs', kind: 'domain' }
-		],
-		domains: [ 'example.ru', 'full:only.example.org', 'keyword:yandex', '# comment', '' ],
-		ips: [ '203.0.113.7', '198.51.100.0/24', 'garbage' ]
-	},
-	proxy: {
-		sets: [ { tag: 'sg-geosite-youtube', path: '/tmp/sota-test-rules/sg-geosite-youtube.srs', kind: 'domain' } ],
-		domains: [ '*.openai.com' ],
-		ips: []
-	}
-};
+const RU_SETS = [
+	{ tag: 'sota-ru-geoip', path: '/tmp/sota-test-rules/sota-ru-geoip.srs', kind: 'ip' },
+	{ tag: 'sota-ru-geosite', path: '/tmp/sota-test-rules/sota-ru-geosite.srs', kind: 'domain' }
+];
 
 // Version parsing.
 eq(adapt.parse_version('sing-box version 1.12.22'), [ 1, 12, 22 ], 'parse_version');
@@ -129,8 +118,10 @@ ok(!adapt.version_ge([ 1, 11, 9 ], [ 1, 12 ]), 'version_ge older');
 	ok(has_warning(r.warnings, /transport 'xhttp' is not supported/), '1.14: xhttp reported');
 	ok(has_warning(r.warnings, /type 'naive' is not supported/), '1.14: naive reported');
 
-	let b = adapt.build({ ...r, rules: RULES, clash: { port: 29090, secret: 's3cr3t' }, mixed_port: 2080,
-		listen: [ '127.0.0.1', '192.168.1.1' ], final: 'proxy' });
+	let b = adapt.build({ ...r, split: { mode: 'bypass', sets: RU_SETS,
+			domains: [ 'Example.RU', '*.example.org', 'not a domain', 'example.ru', 'localhost' ] },
+		clash: { port: 29090, secret: 's3cr3t' }, mixed_port: 2080, listen: [ '127.0.0.1', '192.168.1.1' ],
+		tun: { exclude: [ '198.51.100.10', 'not-an-ip', '10.0.2.2', '198.51.100.10', 'fd00::1', '2001:db8::1' ] } });
 	let c = b.config;
 
 	eq(map(c.outbounds, o => o.tag), [ 'proxy', 'auto', 'proxy-1', 'proxy-2', 'direct' ], 'build: outbounds');
@@ -143,29 +134,29 @@ ok(!adapt.version_ge([ 1, 11, 9 ], [ 1, 12 ]), 'version_ge older');
 	ok('192.168.0.0/16' in tun.route_exclude_address && '10.0.0.0/8' in tun.route_exclude_address
 		&& '172.16.0.0/12' in tun.route_exclude_address, 'build: RFC1918 excluded from tun');
 	eq(tun.interface_name, 'sota-tun', 'build: tun interface name');
+	eq(slice(tun.route_exclude_address, -2), [ '198.51.100.10/32', '2001:db8::1/128' ],
+		'build: node addresses kept out of the tunnel, without overlapping the private ranges');
 	eq(find(c.inbounds, 'mixed-in').listen, '127.0.0.1', 'build: loopback mixed inbound');
 	eq(find(c.inbounds, 'mixed-lan').listen, '192.168.1.1', 'build: LAN mixed inbound');
 
 	eq(c.experimental.clash_api, { external_controller: '127.0.0.1:29090', secret: 's3cr3t' }, 'build: clash api');
-	eq(c.route.final, 'proxy', 'build: final');
+	eq(c.route.final, 'proxy', 'build: bypass mode sends the rest through Sota');
 	eq(c.route.default_domain_resolver, 'dns-direct', 'build: server names resolve directly');
 
-	let rules = c.route.rules;
-	eq(rules[0], { action: 'sniff' }, 'build: sniff first');
-	eq(rules[1], { protocol: 'dns', action: 'hijack-dns' }, 'build: dns hijack');
-	eq(rules[3], { domain_suffix: [ 'openai.com' ], outbound: 'proxy' }, 'build: forced proxy domains before direct');
-	eq(rules[4], { rule_set: [ 'sg-geosite-youtube' ], outbound: 'proxy' }, 'build: forced proxy rule sets');
-	eq(rules[5], { domain: [ 'only.example.org' ], domain_suffix: [ 'example.ru' ], domain_keyword: [ 'yandex' ],
-		outbound: 'direct' }, 'build: direct domains');
-	eq(rules[6], { ip_cidr: [ '203.0.113.7/32', '198.51.100.0/24' ], outbound: 'direct' }, 'build: direct cidrs');
-	eq(rules[7], { rule_set: [ 'sota-geoip-ru', 'sota-geosite-ru' ], outbound: 'direct' }, 'build: direct rule sets');
-	eq(length(c.route.rule_set), 3, 'build: rule set definitions');
-	eq(c.route.rule_set[0], { type: 'local', tag: 'sg-geosite-youtube', format: 'binary',
-		path: '/tmp/sota-test-rules/sg-geosite-youtube.srs' }, 'build: local binary rule set');
-
-	let dnsr = c.dns.rules;
-	eq(dnsr[length(dnsr) - 1], { rule_set: [ 'sota-geosite-ru' ], server: 'dns-direct' },
-		'build: only domain rule sets drive split DNS');
+	eq(c.route.rules, [
+		{ action: 'sniff' },
+		{ protocol: 'dns', action: 'hijack-dns' },
+		{ ip_is_private: true, outbound: 'direct' },
+		{ domain_suffix: [ 'example.ru', 'example.org' ], outbound: 'direct' },
+		{ rule_set: [ 'sota-ru-geoip', 'sota-ru-geosite' ], outbound: 'direct' }
+	], 'build: bypass mode sends listed domains and rule sets direct');
+	eq(c.route.rule_set[0], { type: 'local', tag: 'sota-ru-geoip', format: 'binary',
+		path: '/tmp/sota-test-rules/sota-ru-geoip.srs' }, 'build: local binary rule set');
+	eq(length(c.route.rule_set), 2, 'build: rule set definitions');
+	eq(c.dns.rules, [
+		{ domain_suffix: [ 'example.ru', 'example.org' ], server: 'dns-direct' },
+		{ rule_set: [ 'sota-ru-geosite' ], server: 'dns-direct' }
+	], 'build: listed domains resolve directly, ip sets stay out of DNS');
 	eq(c.dns.final, 'dns-remote', 'build: dns final follows route final');
 	eq(c.dns.servers[0].detour, 'proxy', 'build: remote DNS goes through the proxy');
 	ok(!exists(c.dns.servers[1], 'detour'), 'build: direct DNS has no detour');
@@ -173,7 +164,7 @@ ok(!adapt.version_ge([ 1, 11, 9 ], [ 1, 12 ]), 'version_ge older');
 	check_config(c, 'fork-tun');
 }
 
-// Plain config, proxy mode, direct final, reserved tag collision.
+// Plain config, proxy mode, through-tunnel split, reserved tag collision.
 {
 	let r = adapt.extract(json(fixture('server-1.12.json')), '1.12.22');
 	eq(map(r.proxies, p => p.tag), [ 'proxy-1', 'node-2' ], 'plain: reserved tag renamed');
@@ -183,21 +174,22 @@ ok(!adapt.version_ge([ 1, 11, 9 ], [ 1, 12 ]), 'version_ge older');
 	eq(find(r.proxies, 'node-2').transport, { type: 'ws', path: '/ws', headers: { Host: 'example.org' } }, 'plain: ws transport kept');
 	eq(find(r.proxies, 'proxy-1').tls.utls.fingerprint, 'firefox', 'plain: known fingerprint kept');
 
-	let b = adapt.build({ ...r, mode: 'proxy', final: 'direct', selected: 'node-2', mixed_port: 3128,
+	let b = adapt.build({ ...r, mode: 'proxy', selected: 'node-2', mixed_port: 3128,
 		listen: [ '127.0.0.1' ], dns: { remote: 'tls://dns.google', direct: 'udp://77.88.8.8:53' },
-		rules: { proxy: { domains: [ 'chatgpt.com' ] } }, clash: { port: 29091, secret: 'x' } });
+		split: { mode: 'through', sets: [ RU_SETS[1], RU_SETS[1] ] }, clash: { port: 29091, secret: 'x' } });
 	let c = b.config;
 
 	ok(find(c.inbounds, 'tun-in') == null, 'proxy mode: no tun');
 	eq(c.inbounds, [ { type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: 3128 } ], 'proxy mode: one mixed inbound');
 	eq(c.outbounds[0].default, 'node-2', 'proxy mode: selector keeps chosen node');
-	eq(c.route.final, 'direct', 'proxy mode: direct final');
-	eq(c.dns.final, 'dns-direct', 'proxy mode: dns final direct');
+	eq(c.route.final, 'direct', 'through mode: the rest goes direct');
+	eq(c.route.rules[3], { rule_set: [ 'sota-ru-geosite' ], outbound: 'proxy' }, 'through mode: listed sets via Sota');
+	eq(length(c.route.rule_set), 1, 'through mode: duplicate set listed once');
+	eq(c.dns.final, 'dns-direct', 'through mode: dns final direct');
 	eq(c.dns.servers[0], { tag: 'dns-remote', type: 'tls', server: 'dns.google', domain_resolver: 'dns-direct',
 		detour: 'proxy' }, 'proxy mode: DoT by name gets a resolver');
 	eq(c.dns.servers[1], { tag: 'dns-direct', type: 'udp', server: '77.88.8.8', server_port: 53 }, 'proxy mode: direct dns');
-	eq(c.dns.rules, [ { domain_suffix: [ 'chatgpt.com' ], server: 'dns-remote' } ], 'proxy mode: forced domains use remote dns');
-	ok(c.route.rule_set == null, 'proxy mode: no rule sets');
+	eq(c.dns.rules, [ { rule_set: [ 'sota-ru-geosite' ], server: 'dns-remote' } ], 'through mode: listed domains resolve via Sota');
 
 	check_config(c, 'plain-proxy');
 }
@@ -240,17 +232,17 @@ ok(!adapt.version_ge([ 1, 11, 9 ], [ 1, 12 ]), 'version_ge older');
 	ok(err && match(err, /not valid JSON/), 'bad json: error');
 }
 
-// The live v1 connect shape: configuration object, empty multiplex/transport.
+// The connect response shape: configuration object, empty multiplex/transport.
 {
-	let resp = json(fixture('connect-v1.json'));
+	let resp = json(fixture('connect.json'));
 	let r = adapt.extract(resp.configuration, '1.12.22');
-	eq(map(r.proxies, p => p.tag), [ 'proxy-1', 'proxy-2' ], 'v1: proxies');
-	ok(!exists(r.proxies[0], 'transport'), 'v1: empty transport omitted');
-	eq(r.proxies[0].tls.utls.fingerprint, 'chrome', 'v1: qq mapped');
+	eq(map(r.proxies, p => p.tag), [ 'proxy-1', 'proxy-2' ], 'connect: proxies');
+	ok(!exists(r.proxies[0], 'transport'), 'connect: empty transport omitted');
+	eq(r.proxies[0].tls.utls.fingerprint, 'chrome', 'connect: qq mapped');
 	eq(r.group, { type: 'urltest', tag: 'auto', outbounds: [ 'proxy-1', 'proxy-2' ], interval: '10m',
-		idle_timeout: '12h', tolerance: 1000 }, 'v1: group');
-	eq(length(r.warnings), 1, 'v1: only the fingerprint is reported');
-	check_config(adapt.build({ ...r, clash: { port: 29090, secret: 'x' } }).config, 'v1-tun');
+		idle_timeout: '12h', tolerance: 1000 }, 'connect: group');
+	eq(length(r.warnings), 1, 'connect: only the fingerprint is reported');
+	check_config(adapt.build({ ...r, clash: { port: 29090, secret: 'x' } }).config, 'connect-tun');
 }
 
 // DNS spec parsing.

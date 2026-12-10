@@ -1,0 +1,16 @@
+{
+	"luci-app-sota": {
+		"description": "Grant access to Sota Connect",
+		"read": {
+			"ubus": {
+				"sota": [ "status", "profile", "locations", "ping", "rulesets", "logs", "settings_get" ]
+			}
+		},
+		"write": {
+			"ubus": {
+				"sota": [ "connect", "disconnect", "test_delay", "select", "rulesets_update", "settings_set",
+				          "set_key", "forget_key", "podkop_disable" ]
+			}
+		}
+	}
+}
