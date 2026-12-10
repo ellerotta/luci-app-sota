@@ -62,7 +62,7 @@ const DEFAULTS = {
 	listen_lan: '1', gate_id: '', selected: 'auto', stop_podkop: '0', log_level: 'warn',
 	dns_remote: 'udp://1.1.1.1', dns_direct: 'udp://77.88.8.8',
 	clash_port: '29090', tun_stack: 'gvisor', tun_mtu: '1500', api_base: '',
-	split: '1', split_mode: 'bypass', rules_storage: 'tmpfs', rules_interval: '24'
+	split: '1', split_mode: 'bypass', bypass_sota: '1', rules_storage: 'tmpfs', rules_interval: '24'
 };
 
 // UCI lists: favourite locations, Sota lists switched off, the user's domains.
@@ -623,25 +623,6 @@ function normalize_locations(d) {
 	return out;
 }
 
-function locations(opts) {
-	let cache = read_json(LOCATIONS);
-	if (!opts?.refresh && cache?.items && time() - cache.fetched < LOCATIONS_TTL)
-		return { ok: true, fetched: cache.fetched, items: cache.items, cached: true };
-
-	let r = api('GET', '/connection/list');
-	if (!r.ok) {
-		if (cache?.items)
-			return { ok: true, fetched: cache.fetched, items: cache.items, cached: true, stale: true, error: r.error };
-		return r;
-	}
-	let items = normalize_locations(r.data);
-	if (items == null)
-		return api_error('bad_response', 'Unrecognised location list', r.status);
-	ensure_dirs();
-	let fetched = time();
-	write_json(LOCATIONS, { fetched, items }, 0o644);
-	return { ok: true, fetched, items };
-}
 
 function find_location(items, id) {
 	for (let l in items ?? [])
@@ -732,6 +713,27 @@ function is_ip_literal(s) {
 	return !!match(`${s ?? ''}`, /^[0-9.]+$/) || !!match(`${s ?? ''}`, /^[0-9a-fA-F:]+:[0-9a-fA-F:]*$/);
 }
 
+// The /24 (IPv4) or /64 (IPv6) networks of every Sota gateway in the location
+// list and every server in the current config. A node's VLESS and Hysteria2
+// servers usually sit next to its listed gateway address.
+function sota_networks(proxies) {
+	let addrs = [];
+	for (let l in read_json(LOCATIONS)?.items ?? [])
+		for (let g in l.gateways)
+			push(addrs, g.address);
+	for (let p in proxies ?? [])
+		push(addrs, p.server);
+	let out = {};
+	for (let a in addrs) {
+		let m = match(`${a ?? ''}`, /^(\d+\.\d+\.\d+)\.\d+$/);
+		if (m)
+			out[`${m[1]}.0/24`] = true;
+		else if ((m = match(lc(`${a ?? ''}`), /^([0-9a-f]+:[0-9a-f]+:[0-9a-f]+:[0-9a-f]+):[0-9a-f:]*$/)))
+			out[`${m[1]}::/64`] = true;
+	}
+	return sort(keys(out));
+}
+
 // Builds the config from the saved session and settings, validates it with
 // `sing-box check`, and installs it. A failing check leaves the previous
 // config in place and returns the error text.
@@ -772,6 +774,8 @@ function gen() {
 			if (is_ip_literal(g.address))
 				exclude[g.address] = true;
 
+	let bypass = c.bypass_sota == '1' ? sota_networks(ex.proxies) : [];
+
 	let listen = [ '127.0.0.1' ];
 	if (c.listen_lan == '1') {
 		let lan = lan_address();
@@ -785,7 +789,7 @@ function gen() {
 		tun: { mtu: +c.tun_mtu, stack: c.tun_stack, exclude: keys(exclude),
 		       auto_redirect: !fs.access(NO_REDIRECT) },
 		dns: { remote: c.dns_remote, direct: c.dns_direct },
-		split: split_opts, selected: c.selected, log_level: c.log_level,
+		split: split_opts, bypass, selected: c.selected, log_level: c.log_level,
 		clash: { port: +c.clash_port, secret: clash_secret() }
 	});
 	push(warnings, ...b.warnings);
@@ -826,6 +830,30 @@ function proc_uptime(pid) {
 
 function service(action) {
 	return system(`${INIT} ${action} >/dev/null 2>&1`);
+}
+
+function locations(opts) {
+	let cache = read_json(LOCATIONS);
+	if (!opts?.refresh && cache?.items && time() - cache.fetched < LOCATIONS_TTL)
+		return { ok: true, fetched: cache.fetched, items: cache.items, cached: true };
+
+	let r = api('GET', '/connection/list');
+	if (!r.ok) {
+		if (cache?.items)
+			return { ok: true, fetched: cache.fetched, items: cache.items, cached: true, stale: true, error: r.error };
+		return r;
+	}
+	let items = normalize_locations(r.data);
+	if (items == null)
+		return api_error('bad_response', 'Unrecognised location list', r.status);
+	ensure_dirs();
+	let fetched = time();
+	let before = join(',', sota_networks([]));
+	write_json(LOCATIONS, { fetched, items }, 0o644);
+	// New gateways change the bypass list; apply it to a running tunnel.
+	if (conf().bypass_sota == '1' && box_pid() && join(',', sota_networks([])) != before && gen().ok)
+		service('reload');
+	return { ok: true, fetched, items };
 }
 
 function service_running(name) {
@@ -1190,7 +1218,7 @@ function logs(lines) {
 
 const SETTINGS = [ 'mode', 'mixed_port', 'listen_lan', 'stop_podkop', 'log_level', 'dns_remote', 'dns_direct',
                    'tun_stack', 'tun_mtu', 'selected', 'gate_id', 'favorite', 'split', 'split_mode', 'split_off',
-                   'split_domain', 'rules_storage', 'rules_interval' ];
+                   'split_domain', 'rules_storage', 'rules_interval', 'bypass_sota' ];
 
 // Settings the UI may read. The access key never leaves the router.
 function settings_get() {
@@ -1235,6 +1263,7 @@ const SETTING_RULES = {
 	split_off: v => type(v) == 'array' && every(v, x => match(x, /^[a-z0-9_-]+$/)),
 	split_domain: v => type(v) == 'array' && length(v) <= 500 && every(v, x => match(x, DOMAIN_RE)),
 	rules_storage: v => v in [ 'tmpfs', 'overlay' ],
+	bypass_sota: v => v in [ '0', '1' ],
 	rules_interval: v => match(v, /^\d+$/) && +v >= 1 && +v <= 720
 };
 

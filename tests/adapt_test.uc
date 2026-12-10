@@ -194,6 +194,18 @@ ok(!adapt.version_ge([ 1, 11, 9 ], [ 1, 12 ]), 'version_ge older');
 	check_config(c, 'plain-proxy');
 }
 
+// Sota's own servers go direct before anything else, as an inline rule set.
+{
+	let r = adapt.extract(json(fixture('connect.json')).configuration, '1.12.22');
+	let c = adapt.build({ ...r, bypass: [ '192.0.2.0/24', '198.51.100.0/24', '192.0.2.0/24', 'junk' ],
+		split: { mode: 'bypass', sets: RU_SETS }, clash: { port: 29090, secret: 'x' } }).config;
+	eq(c.route.rules[3], { rule_set: [ 'sota-servers' ], outbound: 'direct' }, 'bypass: rule right after private ranges');
+	eq(c.route.rule_set[length(c.route.rule_set) - 1], { type: 'inline', tag: 'sota-servers',
+		rules: [ { ip_cidr: [ '192.0.2.0/24', '198.51.100.0/24' ] } ] }, 'bypass: inline rule set, deduplicated');
+	ok(adapt.build({ ...r }).config.route.rule_set == null, 'bypass: absent when empty');
+	check_config(c, 'bypass');
+}
+
 // Unknown selection falls back to auto; a server without urltest gets one.
 {
 	let r = adapt.extract({ outbounds: [

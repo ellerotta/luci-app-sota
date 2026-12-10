@@ -374,6 +374,9 @@ function extra_excludes(list) {
 //   clash               { port, secret }
 //   log_level           sing-box log level
 //   selected            default member of the 'proxy' selector
+//   bypass              [ cidrs ] sent direct before anything else, as an inline
+//                       rule set: Sota's own servers, so LAN devices running their
+//                       own Sota connection don't end up in a tunnel inside a tunnel
 // Returns { config, warnings }.
 function build(opts) {
 	let warnings = [];
@@ -442,6 +445,11 @@ function build(opts) {
 		{ protocol: 'dns', action: 'hijack-dns' },
 		{ ip_is_private: true, outbound: 'direct' }
 	];
+	let bypass = uniq(filter(map(opts.bypass ?? [], cidr), c => c != null));
+	if (length(bypass)) {
+		push(rule_set, { type: 'inline', tag: 'sota-servers', rules: [ { ip_cidr: bypass } ] });
+		push(route_rules, { rule_set: [ 'sota-servers' ], outbound: 'direct' });
+	}
 	if (length(domains)) {
 		push(route_rules, { domain_suffix: domains, outbound: listed });
 		push(dns_rules, { domain_suffix: domains, server: dnsServer });

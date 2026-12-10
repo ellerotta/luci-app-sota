@@ -1336,6 +1336,8 @@ return view.extend({
 			field(_('Direct DNS'), text('dns_direct', 'udp://77.88.8.8'), _('Resolves what bypasses the tunnel. Must be an IP address')),
 			field(_('Proxy port'), text('mixed_port', '2080'), _('HTTP and SOCKS5 on 127.0.0.1, also used for list downloads')),
 			field(_('Proxy on LAN'), select('listen_lan', [ [ '1', _('Also listen on %s').format(set.lan || 'LAN') ], [ '0', _('Router only') ] ])),
+			field(_('Sota on other devices'), select('bypass_sota', [ [ '1', _('Let them bypass the router tunnel') ], [ '0', _('Route them through the tunnel too') ] ]),
+				_('Let devices with their own Sota connection bypass the router tunnel, so their traffic is not tunnelled twice')),
 			field(_('TUN stack'), select('tun_stack', [ [ 'gvisor', 'gvisor' ], [ 'mixed', 'mixed' ], [ 'system', 'system' ] ]),
 				_('gvisor works with any firewall. mixed and system are lighter but need the firewall to accept input from sota-tun')),
 			field(_('TUN MTU'), text('tun_mtu', '1500')),
