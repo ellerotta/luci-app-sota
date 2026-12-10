@@ -653,7 +653,7 @@ return view.extend({
 	renderOnboarding: function() {
 		const input = E('input', {
 			'class': 'sota-input', 'type': 'password', 'autocomplete': 'off', 'spellcheck': 'false',
-			'placeholder': _('Access key'), 'aria-label': _('Access key')
+			'placeholder': _('Access key or sota:// link'), 'aria-label': _('Access key')
 		});
 		const reveal = this.revealButton(input);
 		const status = E('div', { 'class': 'sota-hint', 'aria-live': 'polite' });
@@ -1226,7 +1226,7 @@ return view.extend({
 		// procd logs all of sing-box's stderr as daemon.err, so its own level
 		// decides; our lines use the syslog priority.
 		pre.replaceChildren.apply(pre, lines.map((l) => {
-			const box = /sota-box\[/.test(l);
+			const box = /sota-(box|run)\[/.test(l);
 			const lvl = box ? (/\b(ERROR|FATAL|PANIC)\b/.test(l) ? 'e' : /\bWARN\b/.test(l) ? 'w' : null) :
 				(/\.(err|crit|alert|emerg) /.test(l) ? 'e' : /\.warn /.test(l) ? 'w' : null);
 			const short = l.replace(/^\w{3} \w{3} +\d+ (\d\d:\d\d:\d\d) \d{4} \S+ /, '$1 ');
@@ -1314,6 +1314,9 @@ return view.extend({
 			field(_('Device ID'), E('div', { 'class': 'sota-code sota-muted' }, set.hwid_hint || '—'),
 				set.hwid_override ? _('Set by the hwid option in /etc/config/sota. Sent as X-HwID.') :
 					_('Derived like the Linux client does, from /etc/sota/machine-id. Sent as X-HwID; each new ID may count as a device.')),
+			field(_('API address'), E('div', { 'class': 'sota-code sota-muted' }, set.api || '—'),
+				set.api_pinned ? _('Pinned (from a sota:// key or the api_base option); address discovery is off.') :
+					_('Found automatically; the router switches to another Sota address when this one stops answering.')),
 			field(_('Client release file'), brandBox,
 				brand.present ? _('/etc/sota/brand.json, used to sign requests. Replace it when Sota ships a new Linux client.') :
 					_('Signed requests need /etc/sota/brand.json. Create it with scripts/extract-brand.py from your own copy of the ' +
@@ -1333,8 +1336,8 @@ return view.extend({
 			field(_('Direct DNS'), text('dns_direct', 'udp://77.88.8.8'), _('Resolves what bypasses the tunnel. Must be an IP address')),
 			field(_('Proxy port'), text('mixed_port', '2080'), _('HTTP and SOCKS5 on 127.0.0.1, also used for list downloads')),
 			field(_('Proxy on LAN'), select('listen_lan', [ [ '1', _('Also listen on %s').format(set.lan || 'LAN') ], [ '0', _('Router only') ] ])),
-			field(_('TUN stack'), select('tun_stack', [ [ 'mixed', 'mixed' ], [ 'system', 'system' ], [ 'gvisor', 'gvisor' ] ]),
-				_('mixed: system TCP, gVisor UDP. Try system on slow routers')),
+			field(_('TUN stack'), select('tun_stack', [ [ 'gvisor', 'gvisor' ], [ 'mixed', 'mixed' ], [ 'system', 'system' ] ]),
+				_('gvisor works with any firewall. mixed and system are lighter but need the firewall to accept input from sota-tun')),
 			field(_('TUN MTU'), text('tun_mtu', '1500')),
 			field(_('List storage'), select('rules_storage', [ [ 'tmpfs', _('RAM (lost on reboot, re-downloaded)') ], [ 'overlay', _('Flash (survives reboot)') ] ]),
 				_('Flash writes are checked against free space first')),

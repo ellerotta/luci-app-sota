@@ -26,6 +26,7 @@ case 'disconnect':   r = core.disconnect(); break;
 case 'gen':          r = core.gen(); break;
 case 'prestart':     r = core.prestart(); break;
 case 'poststop':     r = core.poststop(); break;
+case 'actualize':    r = { ok: true, base: core.actualize(arg == 'force') }; break;
 case 'giveup':       r = core.giveup(join(' ', slice(ARGV, 1))); break;
 case 'rules-update': r = core.rules_update(arg in [ 'force', 'stale', 'missing' ] ? arg : 'missing'); break;
 case 'logs':         r = core.logs(arg); break;

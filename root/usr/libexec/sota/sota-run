@@ -21,7 +21,8 @@ while :; do
 	wait "$pid"
 	sleep 1
 	rm -f "$PIDFILE"
-	last=$(logread -l 200 | grep "sota-box\[$pid\]" | grep -E "FATAL|ERROR" | tail -n 1 | sed 's/.*sota-box\[[0-9]*\]: //')
+	# procd tags sing-box's output with this script's name and pid.
+	last=$(logread -l 200 | grep "sota-run\[$$\]" | grep -E "FATAL|ERROR" | tail -n 1 | sed 's/.*sota-run\[[0-9]*\]: //')
 
 	case "$last" in
 	*auto-redirect*)

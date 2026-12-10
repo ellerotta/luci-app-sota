@@ -90,6 +90,15 @@ so the fw4 drop-in is loaded.
 - `/usr/share/rpcd/ucode/sota.uc` exposes the ubus object `sota` (ACL `luci-app-sota`): `status`,
   `profile`, `locations`, `connect`, `disconnect`, `ping`, `test_delay`, `select`, `rulesets`,
   `rulesets_update`, `logs`, `settings_get`, `settings_set`, `set_key`, `forget_key`, `podkop_disable`.
+- API address: a `sota://<key>?api=https://<addr>` key pins the address. Otherwise the router tries
+  the address in `/etc/sota/api-url` and then lteswag.com, sotacdn.net and sotacdn.com (lteswag.com
+  also by its baked-in IP), and asks `/usr/libexec/sota/actualize` (from sota-nl) for a new address
+  when none answers (at most every 5 minutes) and every 6 hours. Sota's rule-set URLs are rewritten
+  to the address that works.
+- Full tunnel uses `auto_redirect` where the kernel supports it; `sota-run` notices when it doesn't,
+  switches to `auto_route` only and keeps going. After three fast crashes it gives up, records why
+  and disables Sota, so the router falls back to its normal routing. The default TUN stack is
+  gvisor, which doesn't depend on the firewall accepting input from `sota-tun`.
 - `/usr/share/sota/core.uc` talks to the API with curl (`X-Access-Key` and `X-HwID`, short timeouts),
   keeps the server config in `/etc/sota/session.json` (mode 600) so the router reconnects after a
   reboot without the API, and maps errors to clear messages.

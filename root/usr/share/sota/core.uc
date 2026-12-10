@@ -17,7 +17,10 @@ const VERSION = trim(fs.readfile('/usr/share/sota/version') ?? '') || '0.1.0';
 // Linux client's own host, also has the IP the client bakes in.
 const API_HOSTS = [ 'lteswag.com', 'sotacdn.net', 'sotacdn.com' ];
 const PINNED = { 'lteswag.com': '178.248.232.181' };
-const API_HOST_FILE = '/etc/sota/api_host';
+// The API address found by the actualizer (or the last one that worked).
+const API_URL_FILE = '/etc/sota/api-url';
+const ACTUALIZE = '/usr/libexec/sota/actualize';
+const ACTUALIZE_STAMP = '/var/run/sota/actualized';
 // Set by sota-run when this kernel can't do sing-box's auto_redirect.
 const NO_REDIRECT = '/etc/sota/no-auto-redirect';
 const API_PREFIX = '/api/v2/public';
@@ -48,7 +51,7 @@ const DEFAULTS = {
 	enabled: '0', access_key: '', hwid: '', mode: 'tun', mixed_port: '2080',
 	listen_lan: '1', gate_id: '', selected: 'auto', stop_podkop: '0', log_level: 'warn',
 	dns_remote: 'udp://1.1.1.1', dns_direct: 'udp://77.88.8.8',
-	clash_port: '29090', tun_stack: 'mixed', tun_mtu: '1500', api_base: '',
+	clash_port: '29090', tun_stack: 'gvisor', tun_mtu: '1500', api_base: '',
 	split: '1', split_mode: 'bypass', rules_storage: 'tmpfs', rules_interval: '24'
 };
 
@@ -321,23 +324,53 @@ function url_host(u) {
 	return lc(match(`${u ?? ''}`, /^[a-z]+:\/\/([^\/:?#]+)/)?.[1] ?? '');
 }
 
-// The hosts to try, best first. A custom api_base (a mock, say) is used alone.
-function api_hosts(c) {
-	if (c.api_base != '' && !(url_host(c.api_base) in API_HOSTS))
-		return [ { base: rtrim(c.api_base, '/'), host: url_host(c.api_base) } ];
-	let first = trim(fs.readfile(API_HOST_FILE) ?? '');
-	if (c.api_base != '')
-		first = url_host(c.api_base);
-	let order = first in API_HOSTS ? [ first, ...filter(API_HOSTS, h => h != first) ] : API_HOSTS;
-	return map(order, h => ({ base: `https://${h}`, host: h }));
+function valid_base(u) {
+	return !!match(`${u ?? ''}`, /^https?:\/\/[A-Za-z0-9.-]+(:\d+)?(\/[A-Za-z0-9._~\/-]*)?$/);
 }
 
-function remember_host(h) {
-	if (h in API_HOSTS && trim(fs.readfile(API_HOST_FILE) ?? '') != h) {
+// The API bases to try, best first: a pinned api_base alone (from a
+// sota://…?api= key or set by hand), else the discovered address followed by
+// the built-in hosts.
+function api_hosts(c) {
+	if (c.api_base != '')
+		return [ { base: rtrim(c.api_base, '/'), host: url_host(c.api_base) } ];
+	let found = rtrim(trim(fs.readfile(API_URL_FILE) ?? ''), '/');
+	let out = valid_base(found) ? [ { base: found, host: url_host(found) } ] : [];
+	for (let h in API_HOSTS)
+		if (!length(filter(out, x => x.host == h)))
+			push(out, { base: `https://${h}`, host: h });
+	return out;
+}
+
+function remember_base(base) {
+	let old = rtrim(trim(fs.readfile(API_URL_FILE) ?? ''), '/');
+	if (conf().api_base == '' && valid_base(base) && old != base) {
 		ensure_dirs();
-		write_file(API_HOST_FILE, h, 0o644);
-		log(`using API host ${h}`);
+		write_file(API_URL_FILE, base, 0o644);
+		log(old != '' ? `The SOTA API moved from ${old} to ${base}` : `using the SOTA API at ${base}`);
 	}
+}
+
+// Asks the actualizer (sota-nl actualize) for the current API address; at
+// most every 5 minutes unless forced. Returns the new base or null.
+function actualize(force) {
+	let c = conf();
+	if (c.api_base != '' || !fs.access(ACTUALIZE, 'x'))
+		return null;
+	let last = +trim(fs.readfile(ACTUALIZE_STAMP) ?? '0');
+	if (!force && time() - last < 300)
+		return null;
+	ensure_dirs();
+	write_file(ACTUALIZE_STAMP, `${time()}`, 0o644);
+	let cur = api_hosts(c)[0]?.base ?? '';
+	let r = run(`${q(ACTUALIZE)} ${q(cur)}`);
+	let base = rtrim(trim(split(r.out, '\n')[0] ?? ''), '/');
+	if (r.code != 0 || !valid_base(base)) {
+		log(`actualizer found no API address (${r.code}): ${substr(r.out, 0, 160)}`, 'warn');
+		return null;
+	}
+	remember_base(base);
+	return base;
 }
 
 // curl exit codes that mean "this host is unreachable from here".
@@ -353,7 +386,7 @@ function curl_hosts(hosts, make_url, args) {
 			let resolve = pin ? `--resolve ${q(h.host + ':443:' + pin)}` : '';
 			let r = run(`curl ${args} ${resolve} ${q(make_url(h.base))}`);
 			let ce = match(r.out, /curl: \((\d+)\)/)?.[1];
-			last = { r, host: h.host, ce };
+			last = { r, host: h.host, base: h.base, ce };
 			if (!ce || !UNREACHABLE[ce])
 				return last;
 			if (!PINNED[h.host])
@@ -407,9 +440,13 @@ function api(method, path, opts) {
 	}
 	write_file(hf, join('\n', hdr) + '\n');
 
-	let res = curl_hosts(api_hosts(c), (b) => b + full,
-		`-sS --connect-timeout 4 -m ${+(opts.timeout ?? 12)} -X ${method} -H @${q(hf)} ${data_arg} ` +
-		`-D ${q(rf)} -o ${q(of)} -w '\\n%{http_code}'`);
+	let args = `-sS --connect-timeout 4 -m ${+(opts.timeout ?? 12)} -X ${method} -H @${q(hf)} ${data_arg} ` +
+		`-D ${q(rf)} -o ${q(of)} -w '\\n%{http_code}'`;
+	let hosts = api_hosts(c);
+	let res = curl_hosts(hosts, (b) => b + full, args);
+	// Nothing answered: ask the actualizer where the API went, then retry.
+	if (res.ce && UNREACHABLE[res.ce] && actualize(false))
+		res = curl_hosts(api_hosts(c), (b) => b + full, args);
 	let r = res.r;
 	let raw = fs.readfile(of) ?? '';
 	let rhead = fs.readfile(rf) ?? '';
@@ -418,7 +455,7 @@ function api(method, path, opts) {
 
 	let status = +(match(r.out, /(\d{3})$/)?.[1] ?? 0);
 	if (status > 0)
-		remember_host(res.host);
+		remember_base(res.base);
 	if (status == 0) {
 		let ce = match(r.out, /curl: \((\d+)\)/)?.[1];
 		return api_error('network', CURL_ERRORS[ce] ?? `Network error: ${substr(r.out, 0, 160)}`, 0);
@@ -1127,6 +1164,8 @@ function settings_get() {
 	out.hwid_hint = mask(hwid());
 	out.hwid_override = c.hwid != '';
 	out.brand = brand_info();
+	out.api = api_hosts(c)[0]?.base;
+	out.api_pinned = c.api_base != '';
 	out.lan = lan_address();
 	return { ok: true, settings: out };
 }
@@ -1212,8 +1251,29 @@ function settings_set(values) {
 	return res;
 }
 
-function set_key(key, force) {
-	key = trim(`${key ?? ''}`);
+// "sota://<key>?api=https://<addr>" pins the API address (no discovery).
+function parse_key(input) {
+	let s = trim(`${input ?? ''}`);
+	let m = match(s, /^sota:\/\/([^?#]+)(\?(.*))?$/);
+	if (!m)
+		return { key: s };
+	let out = { key: m[1] };
+	for (let kv in split(m[3] ?? '', '&')) {
+		let p = split(kv, '=', 2);
+		if (p[0] == 'api' && p[1]) {
+			let v = replace(p[1], /%([0-9A-Fa-f]{2})/g, (_, h) => chr(hex(h)));
+			if (valid_base(v))
+				out.api = rtrim(v, '/');
+		}
+	}
+	return out;
+}
+
+function set_key(input, force) {
+	let parsed = parse_key(input);
+	let key = parsed.key;
+	if (parsed.api)
+		uci_set({ api_base: parsed.api });
 	if (!match(key, /^[\x21-\x7e]{8,255}$/))
 		return api_error('bad_request', 'That does not look like an access key', 0);
 	let p = profile({ key });
@@ -1222,7 +1282,7 @@ function set_key(key, force) {
 	if (!acceptable)
 		return p;
 	uci_set({ access_key: key });
-	log('access key saved');
+	log(parsed.api ? `access key saved, API pinned to ${parsed.api}` : 'access key saved');
 	return p.ok ? p : { ok: true, saved: true, warning: p.error };
 }
 
@@ -1319,6 +1379,6 @@ function poststop() {
 return {
 	VERSION, CONF, WORK, BOX, conf, api, profile, locations, connect, disconnect, gen, status, ping,
 	test_delay, select, rulesets, rules_update, rules_update_bg, logs, settings_get, settings_set,
-	set_key, forget_key, brand_set, podkop_disable, prestart, poststop, giveup,
+	set_key, forget_key, brand_set, podkop_disable, prestart, poststop, giveup, actualize,
 	normalize_profile, normalize_locations, classify, iso_to_epoch, emoji_cc, sota_lists
 };

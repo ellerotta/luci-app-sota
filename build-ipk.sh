@@ -129,6 +129,7 @@ build_nl() {
 	chmod 0755 "$d/data/usr/bin/sota-nl"
 	ln -s ../../bin/sota-nl "$d/data/usr/libexec/sota/sign"
 	ln -s ../../bin/sota-nl "$d/data/usr/libexec/sota/open"
+	ln -s ../../bin/sota-nl "$d/data/usr/libexec/sota/actualize"
 	find "$d/data" -type d -exec chmod 0755 {} +
 
 	cat > "$d/control/control" <<EOF
