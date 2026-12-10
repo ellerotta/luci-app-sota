@@ -4,7 +4,7 @@
 # Builds the packages without the OpenWrt SDK:
 #   dist/luci-app-sota_<ver>_all.ipk          the LuCI app (architecture independent)
 #   dist/sota-nl_<ver>_<arch>.ipk             the request signing helper, per arch
-# <ver> is PKG_VERSION-rPKG_RELEASE-<commit count>.<git sha> (-dirty with uncommitted changes).
+# <ver> is PKG_VERSION-rPKG_RELEASE-<commit count>.<git sha> (.dirty with uncommitted changes).
 # Each ipk is debian-binary + control.tar.gz + data.tar.gz, wrapped with ar
 # (or a gzipped tar, like OpenWrt's own ipkg-build, without GNU ar).
 #
@@ -19,7 +19,7 @@ cd "$(dirname "$0")"
 VERSION=$(sed -n 's/^PKG_VERSION:=//p' Makefile)
 RELEASE=$(sed -n 's/^PKG_RELEASE:=//p' Makefile)
 SHA=$(git rev-parse --short=7 HEAD 2>/dev/null || echo nogit)
-[ -z "$(git status --porcelain 2>/dev/null)" ] || SHA="$SHA-dirty"
+[ -z "$(git status --porcelain 2>/dev/null)" ] || SHA="$SHA.dirty"
 COUNT=$(git rev-list --count HEAD 2>/dev/null || echo 0)
 FULLVER="$VERSION-r$RELEASE-$COUNT.$SHA"
 MAINT="Ioann Mel'nikov <151534349+ellerotta@users.noreply.github.com>"

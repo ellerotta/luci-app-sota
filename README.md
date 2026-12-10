@@ -131,6 +131,23 @@ with AES-256-GCM encrypted bodies. [docs/identity.md](docs/identity.md) describe
 - When Sota ships a new client release the API answers `SIGNATURE_INVALID`; the page then says the
   client release is outdated, and a freshly extracted `brand.json` fixes it.
 
+### API address discovery
+
+Sota moves its API between domains, and some ISPs block some of them. Like Sota's own router tool
+(`sota-actualizer`), the router finds the current address by itself:
+
+- Extract `brand.json` with the actualizer section:
+  `scripts/extract-brand.py <client.deb|libninelives.so> --actualizer <sota-actualizer|.ipk> -o brand.json`
+  ([docs/actualizer.md](docs/actualizer.md) explains it).
+- When no known address answers, `/usr/libexec/sota/actualize` (sota-nl) fetches the current list,
+  at most every 5 minutes, and once every 6 hours anyway. The working address goes to
+  `/etc/sota/api-url`, all of them to `/etc/sota/api-hosts.json`, and the log says
+  "The SOTA API moved from X to Y". Without the actualizer section the router keeps to the
+  built-in lteswag.com → sotacdn.net → sotacdn.com list.
+- An access key written as `sota://<key>?api=https://<address>` (in the setup or in Settings)
+  pins the API address and turns discovery off. Removing the pin: replace the key with a plain one
+  and `uci delete sota.main.api_base`.
+
 Hook contract, for other implementations:
 
 - `sign`: stdin `{"method", "path", "body", "hwid", "request_id"}`, stdout
