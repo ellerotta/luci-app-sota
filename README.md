@@ -18,6 +18,111 @@ attestation of the mobile and desktop apps.
 More in [docs/screenshots](docs/screenshots). The screenshots were taken in an OpenWrt 24.10 VM
 against the mock API in `scripts/mock-api.py`, so the data in them is made up.
 
+## Step-by-step setup
+
+You need a router running OpenWrt 24.10 or newer, a computer on the same network, your Sota
+access key, and your own copies of the official Sota Connect Linux client (`.deb`) and the
+Sota router tool (`sota-actualizer`). Commands below go into a terminal: Terminal on macOS,
+any terminal on Linux, PowerShell on Windows 10/11 (it has `ssh` and `scp` built in).
+`192.168.1.1` stands for your router's address.
+
+1. **Check the router.** Log in and look at the version and architecture:
+
+   ```sh
+   ssh root@192.168.1.1
+   cat /etc/openwrt_release | grep DISTRIB_RELEASE
+   opkg print-architecture
+   ```
+
+   The first command asks for the router's password (the one you use in LuCI); the first time it
+   also asks you to confirm the host key, answer `yes`. You should see something like
+   `DISTRIB_RELEASE='24.10.2'` and a list such as `arch all 1`, `arch noarch 1`,
+   `arch arm_cortex-a15_neon-vfpv4 10`. The last, most specific name is your architecture.
+   Type `exit` to leave the router.
+
+2. **Download the packages** from the [latest release](https://github.com/ellerotta/luci-app-sota/releases):
+   `luci-app-sota_<version>_all.ipk`, the `sota-nl_<version>_<your architecture>.ipk` from step 1,
+   and `SHA256SUMS`. In the download folder, check them:
+
+   ```sh
+   sha256sum -c SHA256SUMS --ignore-missing
+   ```
+
+   Each downloaded file should print `OK` (on macOS use `shasum -a 256 -c SHA256SUMS`). With the
+   [GitHub CLI](https://cli.github.com) you can also check that GitHub built them:
+   `gh attestation verify luci-app-sota_<version>_all.ipk -R ellerotta/luci-app-sota` should end
+   with "Verification succeeded".
+
+3. **Copy them to the router:**
+
+   ```sh
+   scp -O luci-app-sota_*_all.ipk sota-nl_*.ipk root@192.168.1.1:/tmp/
+   ```
+
+   `-O` matters: many OpenWrt builds have no SFTP server, and without it `scp` fails with
+   "subsystem request failed". Instead of `scp` you can upload each file in LuCI under
+   System → Software → Upload Package.
+
+4. **Install.** Log in again (`ssh root@192.168.1.1`) and run:
+
+   ```sh
+   opkg update
+   opkg install /tmp/sota-nl_*.ipk /tmp/luci-app-sota_*.ipk
+   ```
+
+   `opkg update` fetches the package lists so opkg can pull in the dependencies (sing-box, curl,
+   kmod-tun and a few ucode modules); you can skip it if they are already installed. You should
+   see "Configuring sota-nl." and "Configuring luci-app-sota." at the end.
+
+5. **Stop podkop or any other sing-box setup** if the router runs one. Full tunnel mode needs to
+   own the router's routing. The Sota page offers to do this for you; by hand:
+
+   ```sh
+   /etc/init.d/podkop stop; /etc/init.d/podkop disable
+   /etc/init.d/sing-box stop; /etc/init.d/sing-box disable
+   ```
+
+6. **Make `brand.json` on your computer.** It holds the values the router needs to talk to Sota's
+   API like the official client does, taken from your copy of that client. You need Python 3
+   (macOS and Linux usually have it; on Windows install it from
+   [python.org](https://www.python.org/downloads/) and tick "Add python.exe to PATH"). Download
+   [`scripts/extract-brand.py`](scripts/extract-brand.py), put it next to the client `.deb` and the
+   `sota-actualizer` file (or its `.ipk`), and run:
+
+   ```sh
+   python3 extract-brand.py sota-connect-linux-x64.deb --actualizer sota-actualizer -o brand.json
+   ```
+
+   On Windows type `python` instead of `python3`. Use your own file names. It prints the release
+   it found and writes `brand.json`. Keep that file private: it is specific to the client release,
+   not to you, but it isn't meant to be shared.
+
+7. **Upload `brand.json`.** Open LuCI, go to Services → Sota → Settings and use
+   "Upload brand.json…" under Client release file. It should then show "Release …" with the
+   client's release name.
+
+8. **Enter your access key.** In the Sota app it is under Profile → Access key. Paste it on the
+   Sota page and press Continue. You should see your subscription (paid until, traffic) appear.
+   A `sota://<key>?api=https://<address>` link works too and pins the API address.
+
+9. **Pick a location and connect.** Open the Locations tab and click a location. The big button
+   turns yellow and the status reads "Connected". Check your address on
+   [ip.accessly.app](https://ip.accessly.app) or any what's-my-IP site: it should no longer be
+   your home address.
+
+10. **If something goes wrong**
+    - *Device identity not set up* or *Client release file missing*: `brand.json` isn't installed;
+      repeat steps 6 and 7.
+    - *Client release outdated*: Sota released a new client. Download the newest Linux client,
+      repeat steps 6 and 7.
+    - *No Sota address answered*: the router couldn't reach any Sota API address. It looks for a
+      new one by itself; try again after a minute. Check that the router itself has internet.
+    - *The tunnel stops after a few seconds*: Sota gives up after three crashes in a row and
+      restores normal routing. The reason is on the Logs tab, or run `logread | grep sota` on the
+      router.
+    - **Uninstall or go back:** run `opkg remove luci-app-sota sota-nl` on the router. If you used
+      podkop, turn it back on with `/etc/init.d/podkop enable; /etc/init.d/podkop start`.
+
 ## Features
 
 - **Connection card:** one button to connect or disconnect, the current location, session time, ping,
