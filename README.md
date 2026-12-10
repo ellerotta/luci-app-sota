@@ -92,8 +92,10 @@ so the fw4 drop-in is loaded.
   `rulesets_update`, `logs`, `settings_get`, `settings_set`, `set_key`, `forget_key`, `podkop_disable`.
 - API address: a `sota://<key>?api=https://<addr>` key pins the address. Otherwise the router tries
   the address in `/etc/sota/api-url` and then lteswag.com, sotacdn.net and sotacdn.com (lteswag.com
-  also by its baked-in IP), and asks `/usr/libexec/sota/actualize` (from sota-nl) for a new address
-  when none answers (at most every 5 minutes) and every 6 hours. Sota's rule-set URLs are rewritten
+  also by its baked-in IP), and asks `/usr/libexec/sota/actualize` (from sota-nl, needs the `actualizer` section of
+  `brand.json`) for a new address when none answers (at most every 5 minutes, in the background
+  from the web page) and every 6 hours. Its answer is kept in `/etc/sota/api-url` and
+  `/etc/sota/api-hosts.json`. Sota's rule-set URLs are rewritten
   to the address that works.
 - Full tunnel uses `auto_redirect` where the kernel supports it; `sota-run` notices when it doesn't,
   switches to `auto_route` only and keeps going. After three fast crashes it gives up, records why

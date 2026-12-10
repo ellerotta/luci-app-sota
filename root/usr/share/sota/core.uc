@@ -21,6 +21,16 @@ const PINNED = { 'lteswag.com': '178.248.232.181' };
 const API_URL_FILE = '/etc/sota/api-url';
 const ACTUALIZE = '/usr/libexec/sota/actualize';
 const ACTUALIZE_STAMP = '/var/run/sota/actualized';
+// Every host the actualizer found, working one first.
+const API_HOSTS_FILE = '/etc/sota/api-hosts.json';
+
+// The actualizer can take up to ~90 s. rpcd must not block that long, so
+// there it runs in the background; sota-ctl (init, timers) waits for it.
+let sync_actualize = false;
+
+function set_sync(on) {
+	sync_actualize = !!on;
+}
 // Set by sota-run when this kernel can't do sing-box's auto_redirect.
 const NO_REDIRECT = '/etc/sota/no-auto-redirect';
 const API_PREFIX = '/api/v2/public';
@@ -336,6 +346,11 @@ function api_hosts(c) {
 		return [ { base: rtrim(c.api_base, '/'), host: url_host(c.api_base) } ];
 	let found = rtrim(trim(fs.readfile(API_URL_FILE) ?? ''), '/');
 	let out = valid_base(found) ? [ { base: found, host: url_host(found) } ] : [];
+	for (let b in read_json(API_HOSTS_FILE) ?? []) {
+		b = rtrim(`${b}`, '/');
+		if (valid_base(b) && !length(filter(out, x => x.base == b)))
+			push(out, { base: b, host: url_host(b) });
+	}
 	for (let h in API_HOSTS)
 		if (!length(filter(out, x => x.host == h)))
 			push(out, { base: `https://${h}`, host: h });
@@ -363,12 +378,25 @@ function actualize(force) {
 	ensure_dirs();
 	write_file(ACTUALIZE_STAMP, `${time()}`, 0o644);
 	let cur = api_hosts(c)[0]?.base ?? '';
-	let r = run(`${q(ACTUALIZE)} ${q(cur)}`);
-	let base = rtrim(trim(split(r.out, '\n')[0] ?? ''), '/');
+	let ef = `${RUN}/actualize.err`;
+	// stdout: one JSON line {"api", "hosts", "from", "checked"}; stderr: the reason on failure.
+	let r = run(`(${q(ACTUALIZE)} ${q(cur)} 2>${q(ef)})`);
+	let err = trim(fs.readfile(ef) ?? '');
+	fs.unlink(ef);
+	let res = null;
+	for (let line in split(r.out, '\n'))
+		if (substr(line, 0, 1) == '{') {
+			try { res = json(line); } catch (e) { }
+			break;
+		}
+	let base = rtrim(`${res?.api ?? ''}`, '/');
 	if (r.code != 0 || !valid_base(base)) {
-		log(`actualizer found no API address (${r.code}): ${substr(r.out, 0, 160)}`, 'warn');
+		log(`actualizer found no API address: ${substr(err || r.out, 0, 200)}`, 'warn');
 		return null;
 	}
+	let hosts = filter(map(type(res.hosts) == 'array' ? res.hosts : [], h => rtrim(`${h}`, '/')), valid_base);
+	if (sprintf('%J', hosts) != sprintf('%J', read_json(API_HOSTS_FILE)))
+		write_json(API_HOSTS_FILE, hosts, 0o644);
 	remember_base(base);
 	return base;
 }
@@ -445,8 +473,17 @@ function api(method, path, opts) {
 	let hosts = api_hosts(c);
 	let res = curl_hosts(hosts, (b) => b + full, args);
 	// Nothing answered: ask the actualizer where the API went, then retry.
-	if (res.ce && UNREACHABLE[res.ce] && actualize(false))
-		res = curl_hosts(api_hosts(c), (b) => b + full, args);
+	let looking = false;
+	if (res.ce && UNREACHABLE[res.ce] && c.api_base == '' && fs.access(ACTUALIZE, 'x')) {
+		if (sync_actualize) {
+			if (actualize(false))
+				res = curl_hosts(api_hosts(c), (b) => b + full, args);
+		}
+		else if (time() - +trim(fs.readfile(ACTUALIZE_STAMP) ?? '0') >= 300) {
+			system('/usr/libexec/sota/sota-ctl actualize >/dev/null 2>&1 </dev/null &');
+			looking = true;
+		}
+	}
 	let r = res.r;
 	let raw = fs.readfile(of) ?? '';
 	let rhead = fs.readfile(rf) ?? '';
@@ -458,6 +495,8 @@ function api(method, path, opts) {
 		remember_base(res.base);
 	if (status == 0) {
 		let ce = match(r.out, /curl: \((\d+)\)/)?.[1];
+		if (looking)
+			return api_error('network', 'No Sota address answered. Looking for a new one; try again in a minute', 0);
 		return api_error('network', CURL_ERRORS[ce] ?? `Network error: ${substr(r.out, 0, 160)}`, 0);
 	}
 
@@ -1379,6 +1418,6 @@ function poststop() {
 return {
 	VERSION, CONF, WORK, BOX, conf, api, profile, locations, connect, disconnect, gen, status, ping,
 	test_delay, select, rulesets, rules_update, rules_update_bg, logs, settings_get, settings_set,
-	set_key, forget_key, brand_set, podkop_disable, prestart, poststop, giveup, actualize,
+	set_key, forget_key, brand_set, podkop_disable, prestart, poststop, giveup, actualize, set_sync,
 	normalize_profile, normalize_locations, classify, iso_to_epoch, emoji_cc, sota_lists
 };

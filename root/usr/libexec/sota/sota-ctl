@@ -15,6 +15,7 @@ function usage() {
 }
 
 const cmd = ARGV[0], arg = ARGV[1];
+core.set_sync(true);
 let r;
 
 switch (cmd) {
