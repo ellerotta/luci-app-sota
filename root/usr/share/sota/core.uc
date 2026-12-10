@@ -19,6 +19,8 @@ const SINGBOX = '/usr/bin/sing-box';
 const BOX = '/usr/libexec/sota/sota-box';
 const SIGN = '/usr/libexec/sota/sign';
 const OPEN = '/usr/libexec/sota/open';
+const NL = '/usr/bin/sota-nl';
+const BRAND = '/etc/sota/brand.json';
 const INIT = '/etc/init.d/sota';
 
 const RUN = '/var/run/sota';
@@ -171,14 +173,32 @@ function uci_set(values) {
 	fs.chmod('/etc/config/sota', 0o600);
 }
 
+// X-HwID: a UCI override wins; otherwise the Linux client's id from
+// `sota-nl hwid` (sha256 of /etc/sota/machine-id, created once).
 function hwid() {
 	let c = conf();
 	if (c.hwid)
 		return c.hwid;
+	let cached = trim(fs.readfile(`${RUN}/hwid`) ?? '');
+	if (cached != '')
+		return cached;
+	let r = fs.access(NL, 'x') ? run(`${NL} hwid`) : { code: 1 };
+	if (r.code == 0 && match(r.out, /^[0-9a-f]{64}$/)) {
+		ensure_dirs();
+		write_file(`${RUN}/hwid`, r.out);
+		return r.out;
+	}
 	let id = new_hwid();
 	uci_set({ hwid: id });
-	log('generated a new device id for this router');
+	log('sota-nl is missing; generated a fallback device id', 'warn');
 	return id;
+}
+
+function brand_info() {
+	let b = read_json(BRAND);
+	if (type(b) != 'object' || !b.autograph)
+		return { present: false };
+	return { present: true, release_id: b.release_id ?? null, mtime: fs.stat(BRAND)?.mtime };
 }
 
 function singbox_version() {
@@ -233,7 +253,9 @@ function classify(status, data, raw) {
 	let m = lc(msg);
 
 	if (match(m, /signature_invalid|signature|x-nl|attest|seal/))
-		return api_error('device_not_enrolled', `Device identity not set up (${msg})`, status);
+		return brand_info().present ?
+			api_error('client_outdated', 'Client release outdated: re-extract brand.json from the latest Linux client', status) :
+			api_error('brand_missing', 'Client release file missing: /etc/sota/brand.json', status);
 	if (match(m, /device_limit|too many devices|device limit/))
 		return api_error('device_limit', 'Device limit reached for this account. Remove a device in the Sota app', status);
 	if (match(m, /clock_skew|clock|timestamp/))
@@ -282,8 +304,10 @@ function sign_request(req) {
 	}
 }
 
+// Signed routes answer with an AES-256-GCM body, flagged by
+// x-content-encryption (see docs/identity.md).
 function is_sealed(headers) {
-	return !!match(lc(headers ?? ''), /(^|\n)(nl-seal[^:\n]*:|content-type:[^\n]*seal)/);
+	return !!match(lc(headers ?? ''), /(^|\n)(x-content-encryption:|nl-seal[^:\n]*:|content-type:[^\n]*seal)/);
 }
 
 // Every API call goes through here: X-Access-Key + X-HwID, the optional
@@ -304,7 +328,9 @@ function api(method, path, opts) {
 	let signed = sign_request({ method, path: full, body, hwid: hwid(), request_id: id });
 	if (signed.error) {
 		log(signed.error, 'err');
-		return api_error('device_not_enrolled', `Device identity not set up: ${signed.error}`, 0);
+		return brand_info().present ?
+			api_error('sign_failed', `The signing helper failed: ${signed.error}`, 0) :
+			api_error('brand_missing', 'Client release file missing: /etc/sota/brand.json', 0);
 	}
 
 	let hdr = [
@@ -360,8 +386,9 @@ function api(method, path, opts) {
 	try { data = json(raw); }
 	catch (e) { data = null; }
 
-	// Documented error envelope: {"code": 400, "response": {...}}
-	if (type(data) == 'object' && exists(data, 'response') && exists(data, 'code') && length(keys(data)) <= 3)
+	// Envelope: {"response": {...}}, optionally with code/message.
+	if (type(data) == 'object' && type(data.response) in [ 'object', 'array' ] &&
+	    length(filter(keys(data), k => !(k in [ 'response', 'code', 'message', 'status' ]))) == 0)
 		data = data.response;
 
 	if (status < 200 || status >= 300)
@@ -384,20 +411,17 @@ function normalize_profile(d) {
 		return null;
 	}
 	let sub = type(d.subscription) == 'object' ? d.subscription : d;
-	let plan = pick(sub, [ 'name', 'plan_name', 'plan', 'tariff', 'title' ]);
-	if (type(plan) == 'object')
-		plan = pick(plan, [ 'name', 'title' ]);
 	let exp_raw = pick(sub, [ 'expiration_at', 'expires_at', 'expire_at', 'expired_at', 'valid_until', 'paid_until' ]);
 	let expires = iso_to_epoch(exp_raw);
 	let limit = pick(sub, [ 'data_limit', 'traffic_limit' ]);
 	let usage = pick(sub, [ 'data_usage', 'traffic_used', 'data_used' ]);
 
-	if (expires == null && limit == null && plan == null)
+	if (expires == null && limit == null)
 		log_shape('profile', d);
 
 	let now = time();
 	let p = {
-		plan: plan ? `${plan}` : null,
+		key_name: type(sub.name) == 'string' && sub.name != '' ? sub.name : null,
 		expires,
 		days_left: expires != null ? int((expires - now) / 86400) : null,
 		data_limit: limit != null ? +limit : null,
@@ -1040,7 +1064,9 @@ function settings_get() {
 		out[k] = c[k];
 	out.key_set = c.access_key != '';
 	out.key_hint = mask(c.access_key);
-	out.hwid_hint = mask(c.hwid);
+	out.hwid_hint = mask(hwid());
+	out.hwid_override = c.hwid != '';
+	out.brand = brand_info();
 	out.lan = lan_address();
 	return { ok: true, settings: out };
 }
@@ -1131,13 +1157,28 @@ function set_key(key, force) {
 	if (!match(key, /^[\x21-\x7e]{8,255}$/))
 		return api_error('bad_request', 'That does not look like an access key', 0);
 	let p = profile({ key });
-	let acceptable = p.ok || p.error?.code in [ 'subscription_expired', 'device_not_enrolled' ] ||
+	let acceptable = p.ok || p.error?.code in [ 'subscription_expired', 'device_not_enrolled', 'brand_missing', 'client_outdated' ] ||
 		(force && p.error?.code == 'network');
 	if (!acceptable)
 		return p;
 	uci_set({ access_key: key });
 	log('access key saved');
 	return p.ok ? p : { ok: true, saved: true, warning: p.error };
+}
+
+// Stores the user's brand.json (from scripts/extract-brand.py).
+function brand_set(content) {
+	let b;
+	try { b = json(`${content ?? ''}`); }
+	catch (e) { return api_error('bad_request', 'That file is not JSON', 0); }
+	if (type(b) != 'object' || type(b.autograph) != 'string' || b.autograph == '' ||
+	    type(b.response_key) != 'string' || !match(b.response_key, /^[A-Za-z0-9+\/=_-]{40,64}$/))
+		return api_error('bad_request', 'brand.json needs autograph and response_key from extract-brand.py', 0);
+	ensure_dirs();
+	if (!write_file(BRAND, sprintf('%J', b), 0o600))
+		return api_error('write_failed', `Could not write ${BRAND}`, 0);
+	log(`client release file installed (${b.release_id ?? 'unknown release'})`);
+	return { ok: true, brand: brand_info() };
 }
 
 function forget_key() {
@@ -1208,6 +1249,6 @@ function poststop() {
 return {
 	VERSION, CONF, WORK, BOX, conf, api, profile, locations, connect, disconnect, gen, status, ping,
 	test_delay, select, rulesets, rules_update, rules_update_bg, logs, settings_get, settings_set,
-	set_key, forget_key, podkop_disable, prestart, poststop,
+	set_key, forget_key, brand_set, podkop_disable, prestart, poststop,
 	normalize_profile, normalize_locations, classify, iso_to_epoch, emoji_cc, sota_lists
 };

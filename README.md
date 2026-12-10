@@ -1,17 +1,19 @@
 # luci-app-sota
 
 A LuCI app that connects an OpenWrt router to your own [Sota Connect](https://sotacdn.com) subscription.
-Enter your access key, see your plan, pick a location and connect. Underneath it is a separate
+Enter your access key, see your subscription, pick a location and connect. Underneath it is a separate
 sing-box instance with split tunnelling driven by Sota's own lists.
 
-It is an interoperability client for your own paid account. It sends your access key and a stable
-device id. It does not emulate the official app's device attestation.
+It is an interoperability client for your own paid account. It authenticates the way the official
+Linux client does (access key, device id, request signature; see [docs/identity.md](docs/identity.md)),
+using secrets you extract from your own copy of that client. It does not emulate the hardware
+attestation of the mobile and desktop apps.
 
 ![Desktop, light](docs/screenshots/desktop-light.png)
 
-| Dark | Routing | Phone |
-| --- | --- | --- |
-| ![](docs/screenshots/desktop-dark.png) | ![](docs/screenshots/routing-light.png) | ![](docs/screenshots/phone-light.png) |
+| Dark | Routing | Settings | Phone |
+| --- | --- | --- | --- |
+| ![](docs/screenshots/desktop-dark.png) | ![](docs/screenshots/routing-light.png) | ![](docs/screenshots/settings-light.png) | ![](docs/screenshots/phone-light.png) |
 
 More in [docs/screenshots](docs/screenshots). The screenshots were taken in an OpenWrt 24.10 VM
 against the mock API in `scripts/mock-api.py`, so the data in them is made up.
@@ -19,8 +21,8 @@ against the mock API in `scripts/mock-api.py`, so the data in them is made up.
 ## Features
 
 - **Connection card:** one button to connect or disconnect, the current location, session time, ping,
-  the active node (VLESS or Hysteria2), plus the plan, paid-until date, traffic used and a link to
-  manage the subscription. Warnings show up when the plan is about to end, has ended or the traffic
+  the active node (VLESS or Hysteria2), plus the paid-until date, traffic used and a link to
+  manage the subscription. Warnings show up when the subscription is about to end, has ended or the traffic
   limit is used up.
 - **Locations:** a searchable grid with flags, latency to each location, favourites and bridges.
   One click switches.
@@ -62,21 +64,26 @@ Requires OpenWrt 24.10 or newer with sing-box 1.12.
 ```sh
 opkg update
 opkg install sing-box curl kmod-tun rpcd-mod-ucode ucode-mod-fs ucode-mod-uci
-opkg install /tmp/luci-app-sota_*_all.ipk
+opkg install /tmp/sota-nl_*_<your arch>.ipk /tmp/luci-app-sota_*_all.ipk
 ```
 
-Then open **Services → Sota**. The package's postinst reloads rpcd and clears the LuCI cache.
+`opkg print-architecture` shows the router's architecture (a Cudy WR3600E on armsr/armv7 is
+`arm_cortex-a15_neon-vfpv4`). Then open **Services → Sota**, upload `brand.json` under
+Settings → Client release file and enter the access key. The package's postinst reloads rpcd and clears the LuCI cache.
 For full tunnel with LAN clients, reload the firewall once after installing (`/etc/init.d/firewall reload`)
 so the fw4 drop-in is loaded.
 
 ## Build
 
-- **Without the SDK:** `./build-ipk.sh` writes `dist/luci-app-sota_<version>-r<release>-<sha>_all.ipk`.
+- **Without the SDK:** `./build-ipk.sh` writes `dist/luci-app-sota_<version>-r<release>-<sha>_all.ipk`
+  and `dist/sota-nl_<same version>_<arch>.ipk` for arm_cortex-a15_neon-vfpv4, aarch64_generic, x86_64
+  and mipsel_24kc (Go is needed; `SOTA_NL_ARCHES` picks a subset).
   The version comes from `PKG_VERSION`/`PKG_RELEASE` in the Makefile plus the short git sha
   (`-dirty` with uncommitted changes). It uses GNU ar when available, otherwise a gzipped tar like
   OpenWrt's own `ipkg-build`; opkg installs both.
 - **In a feed:** copy the directory to `feeds/luci/applications/luci-app-sota` and build it as any
-  LuCI app (`luci.mk`).
+  LuCI app (`luci.mk`). It depends on `sota-nl`, which the feed doesn't have; install the
+  `sota-nl` ipk from `build-ipk.sh` alongside it.
 
 ## How it works
 
@@ -99,29 +106,37 @@ so the fw4 drop-in is loaded.
 - The access key lives in `/etc/config/sota` (mode 600) and is never logged or sent to the browser.
   The device id (`X-HwID`) is generated once and kept in the same file.
 
-## Request signing hook
+## Request signing
 
-Sota's v2 API expects a signed device identity on top of the access key. This package does not
-implement it. If an executable `/usr/libexec/sota/sign` exists, it is called before every request:
+Sota's v2 API wants each request signed with the Linux client's per-release secret and answers
+with AES-256-GCM encrypted bodies. [docs/identity.md](docs/identity.md) describes the protocol.
 
-- stdin: `{"method": "GET", "path": "/api/v2/public/…", "body": null | "…", "hwid": "…", "request_id": "…"}`
-- stdout: `{"headers": {"Name": "value", …}, "body": "…"?, "body_base64": "…"?}`
+- The `sota-nl` package (Go, built from `nl/`) installs `/usr/bin/sota-nl` and the hooks
+  `/usr/libexec/sota/sign` and `/usr/libexec/sota/open`. `sota-nl hwid` gives the device id
+  (sha256 of `/etc/sota/machine-id`, created once); a UCI `hwid` option overrides it.
+- The secrets live in `/etc/sota/brand.json` (mode 600). Create it with
+  `scripts/extract-brand.py` from your own Sota Connect Linux client `.deb` and upload it in
+  Settings → Client release file. Neither the repository nor the packages contain them.
+- When Sota ships a new client release the API answers `SIGNATURE_INVALID`; the page then says the
+  client release is outdated, and a freshly extracted `brand.json` fixes it.
 
-The headers are added to the request; a returned `body` (or `body_base64` for binary) replaces the
-request body. A non-zero exit or invalid JSON aborts the request with "Device identity not set up".
+Hook contract, for other implementations:
 
-If a response carries an `NL-Seal-*` header (or a `…seal…` content type) and an executable
-`/usr/libexec/sota/open` exists, the raw body is piped to it with `SOTA_REQUEST_ID`, `SOTA_STATUS` and
-`SOTA_HEADERS_FILE` (the response headers) in the environment; its stdout is parsed as the JSON
-response.
+- `sign`: stdin `{"method", "path", "body", "hwid", "request_id"}`, stdout
+  `{"headers": {...}, "body"?: "...", "body_base64"?: "..."}`. Headers are added to the request; a
+  returned body replaces it. A non-zero exit aborts the request.
+- `open`: called for responses with `x-content-encryption` (or an `NL-Seal-*` header). stdin is the raw
+  body; `SOTA_REQUEST_ID`, `SOTA_STATUS` and `SOTA_HEADERS_FILE` (raw response headers) are in the
+  environment; stdout is parsed as the JSON response.
 
 ## Development
 
 - `ucode tests/adapt_test.uc` runs the adapter tests on fixtures with placeholder credentials. With
   sing-box in `PATH` every generated config is also checked by `sing-box check`. Run it on OpenWrt
   or anywhere with ucode.
-- `scripts/mock-api.py` serves made-up v2 responses (profile, list, connect, rule sets). Point a
-  router at it with `uci set sota.main.api_base='http://HOST:18080'`.
+- `scripts/mock-api.py` serves made-up v2 responses in the real shapes, with the same HMAC check and
+  AES-256-GCM sealing as the real API (needs python3-cryptography). `--print-brand` prints the
+  matching `brand.json`. Point a router at it with `uci set sota.main.api_base='http://HOST:18080'`.
 - `scripts/probe.sh KEY HWID` prints the shapes of the real v2 responses with values removed.
 
 ## Licence

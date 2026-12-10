@@ -22,6 +22,7 @@ const callSettingsGet = rpc.declare({ object: 'sota', method: 'settings_get' });
 const callSettingsSet = rpc.declare({ object: 'sota', method: 'settings_set', params: [ 'values' ] });
 const callSetKey = rpc.declare({ object: 'sota', method: 'set_key', params: [ 'key', 'force' ] });
 const callForgetKey = rpc.declare({ object: 'sota', method: 'forget_key' });
+const callBrandSet = rpc.declare({ object: 'sota', method: 'brand_set', params: [ 'content' ] });
 const callPodkopDisable = rpc.declare({ object: 'sota', method: 'podkop_disable' });
 
 const POLL_MS = 2000;
@@ -57,6 +58,9 @@ const ERRORS = {
 	key_invalid: _('The access key was rejected. Check it in the Sota app'),
 	headers_missing: _('The API rejected the request as incomplete'),
 	device_not_enrolled: _('Device identity not set up'),
+	brand_missing: _('Client release file missing'),
+	client_outdated: _('Client release outdated: re-extract from the latest Linux client'),
+	sign_failed: _('The request signing helper failed. Details are in Logs'),
 	device_limit: _('Device limit reached for this account. Remove a device in the Sota app'),
 	clock_skew: _('The router clock is off. Check System → Time synchronisation'),
 	subscription_expired: _('The subscription is not active'),
@@ -70,6 +74,8 @@ const ERRORS = {
 };
 
 const ERROR_HINTS = {
+	brand_missing: _('Signed requests need /etc/sota/brand.json. Add it in Settings → Client release file.'),
+	client_outdated: _('Run scripts/extract-brand.py on the newest Sota Connect Linux client and upload the new brand.json in Settings.'),
 	device_not_enrolled: _('Sota\'s API wants a signed device identity that this router does not have yet. ' +
 		'See "Request signing hook" in the README.'),
 	clock_skew: _('Signed requests are time-stamped; a few minutes of drift is enough to fail.')
@@ -330,6 +336,7 @@ display:grid;place-items:center;color:var(--s-faint);transition:color .15s var(-
 .sota-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(8px);opacity:0;padding:8px 16px;border-radius:10px;
 background:#1f1f1f;color:#f2f2f2;box-shadow:0 8px 24px rgba(0,0,0,.18);transition:opacity .2s cubic-bezier(.22,1,.36,1),transform .2s cubic-bezier(.22,1,.36,1);z-index:1000;max-width:90vw;pointer-events:none}
 .sota-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.sota .sota-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);opacity:0}
 @media (max-width:900px){.sota .sota-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media (max-width:720px){.sota .sota-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:640px){
@@ -717,7 +724,7 @@ return view.extend({
 		}
 
 		const pr = p.profile, days = pr.days_left;
-		const items = [ item(_('Plan'), pr.plan || _('Sota subscription')) ];
+		const items = [];
 		if (pr.expires) {
 			const left = pr.expired ? _('ended') : days == 0 ? _('ends today') : _('%d days left').format(days);
 			items.push(item(_('Paid until'), fmtDate(pr.expires) + ' · ' + left, pr.expired ? 'bad' : days <= 7 ? 'warn' : ''));
@@ -1231,6 +1238,33 @@ return view.extend({
 		const keyInput = E('input', { 'class': 'sota-input', 'type': 'password', 'autocomplete': 'off', 'spellcheck': 'false',
 			'placeholder': set.key_set ? _('Saved: %s').format(set.key_hint) : _('Access key'), 'aria-label': _('New access key') });
 		const keyMsg = E('div', { 'class': 'd' });
+		const keyName = this.st.profile && this.st.profile.ok && this.st.profile.profile.key_name;
+		const brand = set.brand || { present: false };
+		const brandMsg = E('div', { 'class': 'd' });
+		const brandFile = E('input', { 'type': 'file', 'accept': '.json,application/json', 'class': 'sota-sr', 'aria-label': _('Upload brand.json') });
+		brandFile.addEventListener('change', () => {
+			const f = brandFile.files && brandFile.files[0];
+			if (!f)
+				return;
+			if (f.size > 16384) {
+				brandMsg.textContent = _('That file is too large for a brand.json');
+				return;
+			}
+			f.text().then((t) => callBrandSet(t)).then((r) => {
+				brandMsg.textContent = r && r.ok ? _('Saved') : errorText(r && r.error);
+				if (r && r.ok) {
+					this.refreshProfile();
+					return this.renderSettings();
+				}
+			});
+		});
+		const brandBox = E('div', { 'class': 'sota-row', 'style': 'flex-wrap:wrap' }, [
+			E('span', { 'class': brand.present ? 'sota-code' : 'sota-muted' }, brand.present ?
+				_('Release %s').format(brand.release_id || _('unknown')) : _('Not installed')),
+			E('label', { 'class': 'sota-btn small', 'tabindex': '0', 'role': 'button',
+				'keydown': (ev) => { if (ev.key == 'Enter' || ev.key == ' ') { ev.preventDefault(); brandFile.click(); } } },
+				[ brandFile, brand.present ? _('Replace…') : _('Upload brand.json…') ])
+		]);
 		const keyCard = E('section', { 'class': 'sota-card' }, [
 			E('h3', { 'class': 'sota-h' }, _('Account')),
 			field(_('Access key'), E('div', { 'class': 'sota-keybox' }, [
@@ -1249,10 +1283,16 @@ return view.extend({
 						}
 					});
 				}) }, set.key_set ? _('Replace') : _('Save'))
-			]), _('Stored in /etc/config/sota (mode 600) and never shown again in full.')),
+			]), (keyName ? _('Key name: %s').format(keyName) + ' · ' : '') + _('Stored in /etc/config/sota (mode 600) and never shown again in full.')),
 			keyMsg,
-			field(_('Device ID'), E('div', { 'class': 'sota-code sota-muted' }, set.hwid_hint || _('created on the first request')),
-				_('Sent as X-HwID. Each new ID may count as a device on the account.')),
+			field(_('Device ID'), E('div', { 'class': 'sota-code sota-muted' }, set.hwid_hint || '—'),
+				set.hwid_override ? _('Set by the hwid option in /etc/config/sota. Sent as X-HwID.') :
+					_('Derived like the Linux client does, from /etc/sota/machine-id. Sent as X-HwID; each new ID may count as a device.')),
+			field(_('Client release file'), brandBox,
+				brand.present ? _('/etc/sota/brand.json, used to sign requests. Replace it when Sota ships a new Linux client.') :
+					_('Signed requests need /etc/sota/brand.json. Create it with scripts/extract-brand.py from your own copy of the ' +
+						'Sota Connect Linux client (.deb), then upload it here. It is stored with mode 600.')),
+			brandMsg,
 			set.key_set ? field('', E('div', {}, E('button', { 'class': 'sota-btn danger', 'click': ui.createHandlerFn(this, () => {
 				if (!confirm(_('Disconnect and remove the access key from this router?')))
 					return;

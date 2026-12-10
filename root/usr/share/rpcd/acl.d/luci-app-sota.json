@@ -9,7 +9,7 @@
 		"write": {
 			"ubus": {
 				"sota": [ "connect", "disconnect", "test_delay", "select", "rulesets_update", "settings_set",
-				          "set_key", "forget_key", "podkop_disable" ]
+				          "set_key", "forget_key", "brand_set", "podkop_disable" ]
 			}
 		}
 	}

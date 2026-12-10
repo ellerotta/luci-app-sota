@@ -65,6 +65,10 @@ const methods = {
 		args: { key: 'key', force: false },
 		call: (req) => guard(() => core.set_key(req.args.key, !!req.args.force))
 	},
+	brand_set: {
+		args: { content: 'content' },
+		call: (req) => guard(() => core.brand_set(req.args.content))
+	},
 	forget_key: {
 		call: () => guard(() => core.forget_key())
 	},

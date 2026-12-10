@@ -9,19 +9,30 @@ Point the router at it with:  uci set sota.main.api_base='http://<host>:18080'
 Environment:
   MOCK_PORT          listen port (default 18080), binds 127.0.0.1 unless MOCK_BIND is set
   MOCK_KEY           the access key it accepts (default sota-demo-key-0001)
-  MOCK_SIGNATURE     "1" to answer 400 SIGNATURE_INVALID unless X-NL-Sig is sent
+  MOCK_AUTOGRAPH     request-signing secret it checks X-Signature against (made up)
+  MOCK_RESPONSE_KEY  base64 AES-256-GCM key it encrypts signed responses with (made up)
   MOCK_RULES_DIR     directory with ru/geoip.srs and ru/geosite.srs to serve
   MOCK_NODE_HOST     address the handed-out config points at (default 10.0.2.2)
   MOCK_NODE_PORT     port of a sing-box test server (default 24443)
   MOCK_UUID, MOCK_PASSWORD, MOCK_REALITY_PUBKEY, MOCK_SHORT_ID, MOCK_SNI
                      credentials of that test server (placeholders by default)
 
+Signed routes (profile, list, connect) behave like the real v2 API described
+in docs/identity.md: a valid key is checked first (401 otherwise), then
+X-Timestamp/X-Signature (400 SIGNATURE_INVALID), and the answer is a
+{"response": ...} envelope encrypted with AES-256-GCM (needs python3-cryptography).
+`mock-api.py --print-brand` prints the matching brand.json for the router.
+
 Special keys: sota-demo-expired (402), sota-demo-limit (device_limit),
 sota-demo-skew (clock_skew); anything else that isn't MOCK_KEY gets 401.
 """
 
+import base64
+import hashlib
+import hmac
 import json
 import os
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -33,6 +44,15 @@ RULES_DIR = os.environ.get("MOCK_RULES_DIR", "")
 NODE = os.environ.get("MOCK_NODE_HOST", "10.0.2.2")
 NODE_PORT = int(os.environ.get("MOCK_NODE_PORT", "24443"))
 PREFIX = "/api/v2/public"
+AUTOGRAPH = os.environ.get("MOCK_AUTOGRAPH", "mock-autograph-not-a-real-secret")
+RESPONSE_KEY = os.environ.get("MOCK_RESPONSE_KEY", base64.b64encode(hashlib.sha256(b"mock-response-key").digest()).decode())
+SIGNED = {PREFIX + "/subscription/profile", PREFIX + "/connection/list", PREFIX + "/connection/connect"}
+
+
+def seal(obj):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    nonce = os.urandom(12)
+    return nonce + AESGCM(base64.b64decode(RESPONSE_KEY)).encrypt(nonce, json.dumps(obj, ensure_ascii=False).encode(), None)
 
 LOCATIONS = [
     (8, "BST", "Лучший сервер", "🚀", False, True, ["de-fra-01", "nl-ams-01", "se-sto-01"]),
@@ -130,8 +150,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": "X-Access-Key header is required"})
         if not self.headers.get("X-HwID"):
             return self.reply(400, {"error": "X-HwID header is required"})
-        if os.environ.get("MOCK_SIGNATURE") == "1" and not self.headers.get("X-NL-Sig"):
-            return self.reply(400, {"error": "SIGNATURE_INVALID"})
         if key == "sota-demo-expired":
             return self.reply(402, {"error": "subscription_expired"})
         if key == "sota-demo-limit":
@@ -140,7 +158,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": "clock_skew"})
         if key != KEY:
             return self.reply(401, {"error": "invalid access key"})
+        if urlparse(self.path).path in SIGNED:
+            ts = self.headers.get("X-Timestamp", "")
+            want = base64.b64encode(hmac.new(AUTOGRAPH.encode(), f"GET:{self.path}::{ts}".encode(), hashlib.sha256).digest()).decode()
+            if not ts.isdigit() or abs(int(ts) - time.time()) > 300 or not hmac.compare_digest(want, self.headers.get("X-Signature", "")):
+                return self.reply(400, {"code": "SIGNATURE_INVALID"})
         return True
+
+    def reply_signed(self, body):
+        data = seal({"response": body})
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("x-content-encryption", "aes-256-gcm")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     def do_POST(self):
         self.reply(405, {"error": "method not allowed"})
@@ -166,23 +198,26 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path == PREFIX + "/subscription/profile":
-            return self.reply(200, {
+            return self.reply_signed({
                 "data_limit": 50 * 1024 ** 3,
                 "data_usage": int(12.4 * 1024 ** 3),
                 "expiration_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 23 * 86400 + 3600)),
-                "name": "Premium",
+                "name": "Default key",
                 "profile_url": "https://example.invalid/account",
             })
         if path == PREFIX + "/connection/list":
-            return self.reply(200, location_list())
+            return self.reply_signed(location_list())
         if path == PREFIX + "/connection/connect":
             gate = parse_qs(url.query).get("gate_id", [""])[0]
             if not gate.isdigit():
                 return self.reply(400, {"error": "Wrong gate ID, must be integer"})
-            return self.reply(200, connect_config(int(gate)))
+            return self.reply_signed(connect_config(int(gate)))
         return self.reply(404, {"error": "not found"})
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--print-brand"]:
+        print(json.dumps({"release_id": "mock-release-1", "autograph": AUTOGRAPH, "response_key": RESPONSE_KEY}))
+        sys.exit(0)
     print(f"mock Sota API on http://{BIND}:{PORT}{PREFIX}", flush=True)
     ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()

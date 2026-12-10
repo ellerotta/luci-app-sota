@@ -15,7 +15,7 @@ PKG_MAINTAINER:=Ioann Mel'nikov <151534349+ellerotta@users.noreply.github.com>
 LUCI_TITLE:=Sota Connect client (sing-box)
 LUCI_DESCRIPTION:=Connect the router to your own Sota Connect subscription: \
 	pick a location, full tunnel or proxy server mode, split tunnelling with Sota's lists.
-LUCI_DEPENDS:=+luci-base +sing-box +curl +kmod-tun +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-uci
+LUCI_DEPENDS:=+luci-base +sing-box +curl +kmod-tun +rpcd-mod-ucode +ucode-mod-fs +ucode-mod-uci +sota-nl
 LUCI_PKGARCH:=all
 
 define Package/luci-app-sota/conffiles
