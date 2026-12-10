@@ -85,7 +85,7 @@ build_luci() {
 
 	find "$d/data" -type d -exec chmod 0755 {} +
 	find "$d/data" -type f -exec chmod 0644 {} +
-	chmod 0755 "$d/data/etc/init.d/sota" "$d/data/etc/uci-defaults/80_luci-sota" "$d/data/usr/libexec/sota/sota-ctl"
+	chmod 0755 "$d/data/etc/init.d/sota" "$d/data/etc/uci-defaults/80_luci-sota" "$d/data/usr/libexec/sota/sota-ctl" "$d/data/usr/libexec/sota/sota-run"
 	chmod 0600 "$d/data/etc/config/sota"
 
 	cat > "$d/control/control" <<EOF

@@ -210,7 +210,7 @@ transition:background-color .15s var(--s-ease),border-color .15s var(--s-ease),o
 .sota .sota-btn.small{height:32px;padding:0 12px;border-radius:8px;font-size:92%}
 .sota .sota-btn.icon{width:36px;padding:0}
 .sota :focus-visible{outline:2px solid var(--s-acc);outline-offset:2px}
-.sota .sota-input{box-sizing:border-box;margin:0;height:36px;padding:0 12px;border-radius:10px;border:1px solid var(--s-line-2);background:transparent;color:inherit;font:inherit;min-width:0;width:100%;box-shadow:none}
+.sota .sota-input{box-sizing:border-box;margin:0;height:36px!important;min-height:0!important;line-height:normal!important;padding:0 12px;border-radius:10px;border:1px solid var(--s-line-2);background:transparent;color:inherit;font:inherit;min-width:0;width:100%;box-shadow:none}
 .sota .sota-input:focus{border-color:var(--s-acc);outline:none}
 .sota select.sota-input{padding-right:28px}
 .sota .sota-h{font-size:110%;font-weight:500;line-height:1.3;margin:0 0 4px;padding:0;border:0}
@@ -325,13 +325,22 @@ display:grid;place-items:center;color:var(--s-faint);transition:color .15s var(-
 .sota .sota-field{display:grid;grid-template-columns:minmax(140px,220px) 1fr;gap:8px 16px;align-items:center;padding:12px 0;border-top:1px solid var(--s-line)}
 .sota .sota-h+.sota-field{border-top:0}
 .sota .sota-field .d{font-size:88%;color:var(--s-muted);grid-column:2}
-.sota .sota-keybox{display:flex;gap:8px;max-width:520px}
+.sota .sota-keybox{display:flex;align-items:center;gap:8px;max-width:560px}
+.sota .sota-keybox .sota-input{flex:1}
+.sota .sota-onb .sota-keybox .sota-input,.sota .sota-onb .sota-keybox .sota-btn{height:40px!important}
+.sota .sota-onb .sota-keybox .sota-btn.icon{width:40px}
+.sota .sota-onb .sota-keybox .sota-btn.primary{min-width:112px}
+.sota .sota-btn.primary[aria-busy="true"]{opacity:1;cursor:progress}
+.sota .sota-spin{width:14px;height:14px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:sota-rot .8s linear infinite}
+@keyframes sota-rot{to{transform:rotate(360deg)}}
+.sota .sota-hint{margin-top:8px;font-size:92%;color:var(--s-muted);min-height:20px}
+.sota .sota-hint.bad{color:var(--s-bad)}
 .sota .sota-steps{display:flex;gap:16px;margin-bottom:20px;font-size:92%;color:var(--s-muted);flex-wrap:wrap}
 .sota .sota-steps span{display:flex;align-items:center;gap:8px}
 .sota .sota-steps i{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-style:normal;border:1px solid var(--s-line-2);font-size:85%}
 .sota .sota-steps .on{color:inherit}
-.sota .sota-steps .on i{background:currentColor;border-color:currentColor}
-.sota .sota-steps .on i b{color:Canvas;font-weight:500}
+.sota .sota-steps .on i{background:var(--s-acc);border-color:var(--s-acc);color:var(--s-acc-ink)}
+.sota .sota-steps .on i b{font-weight:500}
 .sota .sota-foot{margin-top:24px;font-size:85%;color:var(--s-faint);text-align:center}
 .sota-toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(8px);opacity:0;padding:8px 16px;border-radius:10px;
 background:#1f1f1f;color:#f2f2f2;box-shadow:0 8px 24px rgba(0,0,0,.18);transition:opacity .2s cubic-bezier(.22,1,.36,1),transform .2s cubic-bezier(.22,1,.36,1);z-index:1000;max-width:90vw;pointer-events:none}
@@ -647,9 +656,18 @@ return view.extend({
 			'placeholder': _('Access key'), 'aria-label': _('Access key')
 		});
 		const reveal = this.revealButton(input);
-		const status = E('div', { 'class': 'sota-muted', 'aria-live': 'polite' });
+		const status = E('div', { 'class': 'sota-hint', 'aria-live': 'polite' });
 		const submit = E('button', { 'class': 'sota-btn primary', 'type': 'submit' }, _('Continue'));
-		const form = E('form', { 'class': 'sota-keybox' }, [ E('div', { 'class': 'sota-grow sota-row' }, [ input, reveal ]), submit ]);
+		const form = E('form', { 'class': 'sota-keybox' }, [ input, reveal, submit ]);
+		const busy = (on) => {
+			submit.disabled = on;
+			submit.setAttribute('aria-busy', on ? 'true' : 'false');
+			submit.replaceChildren.apply(submit, on ? [ E('span', { 'class': 'sota-spin', 'aria-hidden': 'true' }), _('Checking') ] : [ _('Continue') ]);
+		};
+		const fail = (msg) => {
+			status.classList.add('bad');
+			status.textContent = msg;
+		};
 
 		form.addEventListener('submit', (ev) => {
 			ev.preventDefault();
@@ -658,10 +676,17 @@ return view.extend({
 				input.focus();
 				return;
 			}
-			submit.disabled = true;
-			status.textContent = _('Checking the key…');
-			callSetKey(key, false).then((r) => {
-				submit.disabled = false;
+			busy(true);
+			status.classList.remove('bad');
+			status.textContent = '';
+			// The router tries each Sota API host in turn; don't wait forever.
+			let timer;
+			const timeout = new Promise((res) => { timer = setTimeout(() => res({ timeout: true }), 45000); });
+			Promise.race([ callSetKey(key, false), timeout ]).then((r) => {
+				clearTimeout(timer);
+				busy(false);
+				if (r && r.timeout)
+					return fail(_('The Sota API did not answer. Check the router\'s internet connection and try again'));
 				if (r && r.ok) {
 					this.st.profile = r.profile ? r : null;
 					status.textContent = '';
@@ -672,10 +697,11 @@ return view.extend({
 						this.showTab('locations');
 					});
 				}
-				status.textContent = errorText(r && r.error);
+				fail(errorText(r && r.error));
 			}).catch((e) => {
-				submit.disabled = false;
-				status.textContent = e.message;
+				clearTimeout(timer);
+				busy(false);
+				fail(e.message);
 			});
 		});
 

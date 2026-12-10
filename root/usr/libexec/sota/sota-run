@@ -1,0 +1,47 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Runs Sota's sing-box under procd: restarts it, turns auto_redirect off when
+# the kernel refuses it, and gives up after three crashes within 10 s each.
+
+BOX=/usr/libexec/sota/sota-box
+CTL=/usr/libexec/sota/sota-ctl
+CONF=/var/etc/sota/config.json
+PIDFILE=/var/run/sota.pid
+NO_REDIRECT=/etc/sota/no-auto-redirect
+
+pid=
+trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -f "$PIDFILE"; exit 0' TERM INT
+
+crashes=0
+while :; do
+	t0=$(date +%s)
+	"$BOX" run -c "$CONF" -D /var/lib/sota --disable-color &
+	pid=$!
+	echo "$pid" > "$PIDFILE"
+	wait "$pid"
+	sleep 1
+	rm -f "$PIDFILE"
+	last=$(logread -l 200 | grep "sota-box\[$pid\]" | grep -E "FATAL|ERROR" | tail -n 1 | sed 's/.*sota-box\[[0-9]*\]: //')
+
+	case "$last" in
+	*auto-redirect*)
+		if [ ! -e "$NO_REDIRECT" ]; then
+			logger -t sota -p daemon.warn "auto_redirect is not supported here, using auto_route only"
+			mkdir -p /etc/sota && touch "$NO_REDIRECT"
+			"$CTL" gen >/dev/null 2>&1
+			continue
+		fi
+		;;
+	esac
+
+	if [ $(( $(date +%s) - t0 )) -lt 10 ]; then
+		crashes=$((crashes + 1))
+	else
+		crashes=0
+	fi
+	if [ "$crashes" -ge 3 ]; then
+		"$CTL" giveup "${last:-exit without an error}" >/dev/null 2>&1
+		exit 1
+	fi
+	sleep 2
+done

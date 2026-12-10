@@ -12,7 +12,14 @@ const adapt = loadfile('/usr/share/sota/adapt.uc')();
 
 // build-ipk.sh writes the full version (with the git sha) next to this file.
 const VERSION = trim(fs.readfile('/usr/share/sota/version') ?? '') || '0.1.0';
-const API_BASE = 'https://sotacdn.com';
+// The API answers on several names; sotacdn.com is SNI-blocked by some ISPs.
+// Tried in order (the last host that worked goes first); lteswag.com, the
+// Linux client's own host, also has the IP the client bakes in.
+const API_HOSTS = [ 'lteswag.com', 'sotacdn.net', 'sotacdn.com' ];
+const PINNED = { 'lteswag.com': '178.248.232.181' };
+const API_HOST_FILE = '/etc/sota/api_host';
+// Set by sota-run when this kernel can't do sing-box's auto_redirect.
+const NO_REDIRECT = '/etc/sota/no-auto-redirect';
 const API_PREFIX = '/api/v2/public';
 
 const SINGBOX = '/usr/bin/sing-box';
@@ -41,7 +48,7 @@ const DEFAULTS = {
 	enabled: '0', access_key: '', hwid: '', mode: 'tun', mixed_port: '2080',
 	listen_lan: '1', gate_id: '', selected: 'auto', stop_podkop: '0', log_level: 'warn',
 	dns_remote: 'udp://1.1.1.1', dns_direct: 'udp://77.88.8.8',
-	clash_port: '29090', tun_stack: 'mixed', tun_mtu: '1500', api_base: API_BASE,
+	clash_port: '29090', tun_stack: 'mixed', tun_mtu: '1500', api_base: '',
 	split: '1', split_mode: 'bypass', rules_storage: 'tmpfs', rules_interval: '24'
 };
 
@@ -310,6 +317,52 @@ function is_sealed(headers) {
 	return !!match(lc(headers ?? ''), /(^|\n)(x-content-encryption:|nl-seal[^:\n]*:|content-type:[^\n]*seal)/);
 }
 
+function url_host(u) {
+	return lc(match(`${u ?? ''}`, /^[a-z]+:\/\/([^\/:?#]+)/)?.[1] ?? '');
+}
+
+// The hosts to try, best first. A custom api_base (a mock, say) is used alone.
+function api_hosts(c) {
+	if (c.api_base != '' && !(url_host(c.api_base) in API_HOSTS))
+		return [ { base: rtrim(c.api_base, '/'), host: url_host(c.api_base) } ];
+	let first = trim(fs.readfile(API_HOST_FILE) ?? '');
+	if (c.api_base != '')
+		first = url_host(c.api_base);
+	let order = first in API_HOSTS ? [ first, ...filter(API_HOSTS, h => h != first) ] : API_HOSTS;
+	return map(order, h => ({ base: `https://${h}`, host: h }));
+}
+
+function remember_host(h) {
+	if (h in API_HOSTS && trim(fs.readfile(API_HOST_FILE) ?? '') != h) {
+		ensure_dirs();
+		write_file(API_HOST_FILE, h, 0o644);
+		log(`using API host ${h}`);
+	}
+}
+
+// curl exit codes that mean "this host is unreachable from here".
+const UNREACHABLE = { '6': true, '7': true, '28': true, '35': true, '52': true, '56': true };
+
+// Runs `curl <args> <url>` against each host until one answers; for pinned
+// hosts a failed lookup or connect is retried with the baked-in address.
+// make_url(base) builds the URL. Returns { r, host }.
+function curl_hosts(hosts, make_url, args) {
+	let last;
+	for (let h in hosts) {
+		for (let pin in [ null, PINNED[h.host] ]) {
+			let resolve = pin ? `--resolve ${q(h.host + ':443:' + pin)}` : '';
+			let r = run(`curl ${args} ${resolve} ${q(make_url(h.base))}`);
+			let ce = match(r.out, /curl: \((\d+)\)/)?.[1];
+			last = { r, host: h.host, ce };
+			if (!ce || !UNREACHABLE[ce])
+				return last;
+			if (!PINNED[h.host])
+				break;
+		}
+	}
+	return last;
+}
+
 // Every API call goes through here: X-Access-Key + X-HwID, the optional
 // signing helper, short timeouts, and the error mapping above.
 function api(method, path, opts) {
@@ -321,7 +374,6 @@ function api(method, path, opts) {
 
 	ensure_dirs();
 	let id = random_hex(6);
-	let base = rtrim(c.api_base || API_BASE, '/');
 	let full = `${API_PREFIX}${path}`;
 	let body = opts.body != null ? sprintf('%J', opts.body) : null;
 
@@ -355,14 +407,18 @@ function api(method, path, opts) {
 	}
 	write_file(hf, join('\n', hdr) + '\n');
 
-	let r = run(`curl -sS --connect-timeout 5 -m ${+(opts.timeout ?? 12)} -X ${method} -H @${q(hf)} ${data_arg} ` +
-		`-D ${q(rf)} -o ${q(of)} -w '\\n%{http_code}' ${q(base + full)}`);
+	let res = curl_hosts(api_hosts(c), (b) => b + full,
+		`-sS --connect-timeout 4 -m ${+(opts.timeout ?? 12)} -X ${method} -H @${q(hf)} ${data_arg} ` +
+		`-D ${q(rf)} -o ${q(of)} -w '\\n%{http_code}'`);
+	let r = res.r;
 	let raw = fs.readfile(of) ?? '';
 	let rhead = fs.readfile(rf) ?? '';
 	for (let f in [ hf, bf, of, rf ])
 		fs.unlink(f);
 
 	let status = +(match(r.out, /(\d{3})$/)?.[1] ?? 0);
+	if (status > 0)
+		remember_host(res.host);
 	if (status == 0) {
 		let ce = match(r.out, /curl: \((\d+)\)/)?.[1];
 		return api_error('network', CURL_ERRORS[ce] ?? `Network error: ${substr(r.out, 0, 160)}`, 0);
@@ -550,7 +606,7 @@ function sota_lists(c, session) {
 	let lists = {}, order = [], seen = {};
 	for (let rs in session?.configuration?.route?.rule_set ?? []) {
 		if (type(rs) != 'object' || type(rs.url) != 'string' || !match(rs.url, /^[a-z]+:\/\/[^ '"]+\.srs$/) ||
-		    !(substr(rs.url, 0, 8) == 'https://' || substr(rs.url, 0, length(c.api_base) + 1) == `${c.api_base}/`))
+		    !(substr(rs.url, 0, 8) == 'https://' || (c.api_base != '' && substr(rs.url, 0, length(c.api_base) + 1) == `${c.api_base}/`)))
 			continue;
 		let m = match(rs.url, /\/rule-sets\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)\.srs$/);
 		let id = lc(m?.[1] ?? 'sota');
@@ -650,7 +706,8 @@ function gen() {
 	let b = adapt.build({
 		proxies: ex.proxies, group: ex.group, version,
 		mode: c.mode, mixed_port: +c.mixed_port, listen,
-		tun: { mtu: +c.tun_mtu, stack: c.tun_stack, exclude: keys(exclude) },
+		tun: { mtu: +c.tun_mtu, stack: c.tun_stack, exclude: keys(exclude),
+		       auto_redirect: !fs.access(NO_REDIRECT) },
 		dns: { remote: c.dns_remote, direct: c.dns_direct },
 		split: split_opts, selected: c.selected, log_level: c.log_level,
 		clash: { port: +c.clash_port, secret: clash_secret() }
@@ -1000,11 +1057,14 @@ function rules_update(mode) {
 		if (s.present && (mode == 'missing' || (mode == 'stale' && time() - s.mtime < max_age)))
 			continue;
 
+		// Sota's own URLs go through the host circuit; sotacdn.com may be blocked.
 		let tmp = `${dl}/${s.tag}.srs`;
-		let cmd = `curl -sSfL --connect-timeout 5 -m 60 --max-filesize 20000000 -o ${q(tmp)} ${q(s.url)}`;
-		let r = run(cmd);
+		let args = `-sSfL --connect-timeout 5 -m 60 --max-filesize 20000000 -o ${q(tmp)}`;
+		let host = url_host(s.url), rest = replace(s.url, /^[a-z]+:\/\/[^\/]+/, '');
+		let hosts = host in API_HOSTS ? api_hosts(c) : [ { base: replace(s.url, rest, ''), host } ];
+		let r = curl_hosts(hosts, (b) => b + rest, args).r;
 		if (r.code != 0 && proxy)
-			r = run(`${cmd} ${proxy}`);
+			r = curl_hosts(hosts, (b) => b + rest, `${args} ${proxy}`).r;
 
 		let res;
 		if (r.code != 0)
@@ -1201,6 +1261,16 @@ function podkop_disable() {
 	return { ok: true, podkop: podkop_state() };
 }
 
+// sota-run gives up after repeated fast crashes: record why, stop for good.
+function giveup(reason) {
+	let e = { code: 'crash_loop', message: `sing-box keeps exiting: ${substr(`${reason ?? ''}`, 0, 300)}` };
+	set_last_error(e);
+	uci_set({ enabled: '0' });
+	log(e.message, 'err');
+	system(`(sleep 1; ${INIT} stop) >/dev/null 2>&1 </dev/null &`);
+	return { ok: true };
+}
+
 // Called by the init script before sing-box starts.
 function prestart() {
 	ensure_dirs();
@@ -1249,6 +1319,6 @@ function poststop() {
 return {
 	VERSION, CONF, WORK, BOX, conf, api, profile, locations, connect, disconnect, gen, status, ping,
 	test_delay, select, rulesets, rules_update, rules_update_bg, logs, settings_get, settings_set,
-	set_key, forget_key, brand_set, podkop_disable, prestart, poststop,
+	set_key, forget_key, brand_set, podkop_disable, prestart, poststop, giveup,
 	normalize_profile, normalize_locations, classify, iso_to_epoch, emoji_cc, sota_lists
 };

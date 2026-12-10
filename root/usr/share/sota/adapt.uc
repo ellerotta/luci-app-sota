@@ -361,7 +361,8 @@ function extra_excludes(list) {
 //   mode                'tun' (default) | 'proxy'
 //   mixed_port          int
 //   listen              [ '127.0.0.1', '<lan ip>' ]
-//   tun                 { name, mtu, stack, exclude: [ addresses kept out of the tunnel ] }
+//   tun                 { name, mtu, stack, exclude: [ addresses kept out of the tunnel ],
+//                         auto_redirect: false for kernels without nftables support for it }
 //   dns                 { remote, direct, strategy }   (spec strings)
 //   split               null (everything through Sota) or
 //                       { mode: 'bypass' | 'through', sets: [ { tag, path, kind } ],
@@ -411,7 +412,7 @@ function build(opts) {
 			mtu: +(t.mtu ?? 1500),
 			stack: t.stack ?? 'mixed',
 			auto_route: true,
-			auto_redirect: true,
+			auto_redirect: t.auto_redirect !== false,
 			strict_route: true,
 			route_exclude_address: [ ...PRIVATE_V4, ...PRIVATE_V6,
 				...extra_excludes(t.exclude) ]
