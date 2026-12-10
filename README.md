@@ -75,10 +75,10 @@ so the fw4 drop-in is loaded.
 
 ## Build
 
-- **Without the SDK:** `./build-ipk.sh` writes `dist/luci-app-sota_<version>-r<release>-<sha>_all.ipk`
+- **Without the SDK:** `./build-ipk.sh` writes `dist/luci-app-sota_<version>-r<release>-<count>.<sha>_all.ipk`
   and `dist/sota-nl_<same version>_<arch>.ipk` for arm_cortex-a15_neon-vfpv4, aarch64_generic, x86_64
   and mipsel_24kc (Go is needed; `SOTA_NL_ARCHES` picks a subset).
-  The version comes from `PKG_VERSION`/`PKG_RELEASE` in the Makefile plus the short git sha
+  The version comes from `PKG_VERSION`/`PKG_RELEASE` in the Makefile plus the commit count and short git sha (so opkg sees upgrades as newer)
   (`-dirty` with uncommitted changes). It uses GNU ar when available, otherwise a gzipped tar like
   OpenWrt's own `ipkg-build`; opkg installs both.
 - **In a feed:** copy the directory to `feeds/luci/applications/luci-app-sota` and build it as any
