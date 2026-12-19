@@ -55,7 +55,7 @@ function check_config(cfg, what) {
 	if (!singbox)
 		return;
 	for (let rs in cfg.route?.rule_set ?? []) {
-		if (fs.access(rs.path))
+		if (rs.type != 'local' || fs.access(rs.path))
 			continue;
 		fs.mkdir(fs.dirname(rs.path));
 		let src = `${rs.path}.json`;
