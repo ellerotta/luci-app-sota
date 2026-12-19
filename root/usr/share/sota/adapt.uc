@@ -29,7 +29,7 @@ const FINGERPRINT_MAP = { qq: 'chrome' };
 const RESERVED_TAGS = {
 	proxy: true, auto: true, direct: true, block: true,
 	'dns-remote': true, 'dns-direct': true,
-	'mixed-in': true, 'mixed-lan': true, 'tun-in': true
+	'mixed-in': true, 'mixed-lan': true, 'tun-in': true, 'tproxy-in': true
 };
 
 // Kept out of the tunnel. No prefix may reach the top of the address space
@@ -38,6 +38,14 @@ const RESERVED_TAGS = {
 const PRIVATE_V4 = [ '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16',
 	'100.64.0.0/10', '169.254.0.0/16', '224.0.0.0/4' ];
 const PRIVATE_V6 = [ 'fc00::/7', 'fe80::/10' ];
+
+// Full tunnel where auto_redirect doesn't work: LAN TCP and UDP (IPv4) reach
+// the tproxy inbound through an nftables table of our own and a fwmark rule
+// ahead of sing-tun's auto_route rules (from 9000); everything else, router
+// traffic and IPv6 included, stays on the tun.
+const TPROXY = { table: 'sota', mark: 0x08000000, route_table: 216, priority: 2080 };
+// Never proxied: besides the tun's exclusions, addresses a tun never sees.
+const TPROXY_V4 = [ '0.0.0.0/8', '127.0.0.0/8', '240.0.0.0/4' ];
 
 // Field schemas. A value of `1` keeps the field as-is, a string names a
 // nested schema, an object adds a `since` version: { s: 1, since: [1, 13] }.
@@ -363,6 +371,8 @@ function extra_excludes(list) {
 //   listen              [ '127.0.0.1', '<lan ip>' ]
 //   tun                 { name, mtu, stack, exclude: [ addresses kept out of the tunnel ],
 //                         auto_redirect: false for kernels without nftables support for it }
+//   tproxy              null or { port }: a tproxy inbound on 127.0.0.1 for LAN
+//                       traffic (tun mode without auto_redirect, see tproxy_nft)
 //   dns                 { remote, direct, strategy }   (spec strings)
 //   split               null (everything through Sota) or
 //                       { mode: 'bypass' | 'through', sets: [ { tag, path, kind } ],
@@ -420,6 +430,8 @@ function build(opts) {
 			route_exclude_address: [ ...PRIVATE_V4, ...PRIVATE_V6,
 				...extra_excludes(t.exclude) ]
 		});
+		if (opts.tproxy)
+			push(inbounds, { type: 'tproxy', tag: 'tproxy-in', listen: '127.0.0.1', listen_port: +opts.tproxy.port });
 	}
 
 	let split = opts.split;
@@ -510,7 +522,48 @@ function build(opts) {
 	return { config, warnings };
 }
 
+// nftables script for the tproxy inbound, applied with `nft -f`; replaces
+// the table atomically. Only expressions kernels without conntrack marks
+// have: meta, payload, set lookups, ct direction, fib in the ip family,
+// socket, tproxy, counter.
+// opts:
+//   port      tproxy inbound port
+//   lan       [ ifnames ] whose traffic is proxied
+//   exclude   [ addresses ] kept out like the tun's exclude (IPv4 used)
+function tproxy_nft(opts) {
+	let lan = uniq(filter(opts.lan ?? [], d => match(`${d}`, /^[A-Za-z0-9._@-]{1,15}$/)));
+	if (!length(lan))
+		die('tproxy needs a LAN interface');
+	let exclude = [ ...TPROXY_V4, ...PRIVATE_V4,
+		...filter(extra_excludes(opts.exclude), a => index(a, ':') < 0) ];
+	let mark = sprintf('0x%08x', TPROXY.mark);
+	return join('\n', [
+		`table ip ${TPROXY.table}`,
+		`delete table ip ${TPROXY.table}`,
+		'',
+		`table ip ${TPROXY.table} {`,
+		'\tset exclude {',
+		'\t\ttype ipv4_addr',
+		'\t\tflags interval',
+		'\t\tauto-merge',
+		`\t\telements = { ${join(', ', exclude)} }`,
+		'\t}',
+		'',
+		'\tchain prerouting {',
+		'\t\ttype filter hook prerouting priority mangle; policy accept;',
+		`\t\tiifname != { ${join(', ', map(lan, d => `"${d}"`))} } return`,
+		'\t\tct direction reply return',
+		'\t\tip daddr @exclude return',
+		'\t\tfib daddr type local return',
+		`\t\tmeta l4proto tcp socket transparent 1 meta mark set meta mark | ${mark} accept`,
+		`\t\tmeta l4proto { tcp, udp } tproxy to 127.0.0.1:${+opts.port} meta mark set meta mark | ${mark} counter accept`,
+		'\t}',
+		'}',
+		''
+	]);
+}
+
 return {
-	BASE_VERSION, parse_version, version_ge, extract, parse_dns,
-	build
+	BASE_VERSION, TPROXY, parse_version, version_ge, extract, parse_dns,
+	build, tproxy_nft
 };

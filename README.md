@@ -147,6 +147,10 @@ all LAN and router traffic. Private ranges (RFC 1918, CGNAT, link-local, multica
 addresses stay out of the tunnel. A fw4 drop-in
 (`/usr/share/nftables.d/chain-pre/forward/30-sota.nft`) lets forwarded LAN traffic into `sota-tun`;
 it matches nothing while the interface doesn't exist and takes effect on the next firewall reload.
+Where the kernel can't do `auto_redirect`, LAN TCP and UDP (IPv4) go to a tproxy inbound instead,
+through Sota's own nftables table `ip sota` and a fwmark rule (`kmod-nft-tproxy`, `kmod-nft-socket`
+and `kmod-nft-fib` needed, checked before use; fw4 is not); router traffic, IPv6 and anything
+else stay on the TUN.
 
 **Proxy server.** Nothing is rerouted. sing-box listens for HTTP and SOCKS5 on `127.0.0.1:2080`
 and, unless switched off, on the LAN address. Point a browser, an app or another router service at it.
@@ -219,8 +223,14 @@ OpenWrt 24.10 and sing-box 1.12 for schema checks), then the LuCI ipk, the four 
   from the web page) and every 6 hours. Its answer is kept in `/etc/sota/api-url` and
   `/etc/sota/api-hosts.json`. Sota's rule-set URLs are rewritten
   to the address that works.
-- Full tunnel uses `auto_redirect` where the kernel supports it; `sota-run` notices when it doesn't,
-  switches to `auto_route` only and keeps going. After three fast crashes it gives up, records why
+- Full tunnel uses `auto_redirect` where the kernel supports it; `sota-run` notices when it doesn't
+  (`/etc/sota/no-auto-redirect`), switches to `auto_route` and keeps going. LAN traffic then skips
+  the TUN's userspace stack: if `nft -c` accepts the rules, a `tproxy` inbound on `127.0.0.1:29091`
+  (`tproxy_port`) takes it, through the table `ip sota` (`/var/etc/sota/tproxy.nft`), the rule
+  `fwmark 0x8000000/0x8000000 lookup 216` at priority 2080 and `local default dev lo` in table 216.
+  They are set up before each sing-box start, put back by an iface hotplug script after netifd
+  restarts, and removed when the service stops. `uci set sota.main.lan_tproxy=0` keeps LAN traffic
+  on the TUN. After three fast crashes `sota-run` gives up, records why
   and disables Sota, so the router falls back to its normal routing. The default TUN stack is
   gvisor, which doesn't depend on the firewall accepting input from `sota-tun`.
 - `/usr/share/sota/core.uc` talks to the API with curl (`X-Access-Key` and `X-HwID`, short timeouts),

@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# netifd drops ip rules and routes on lo when it restarts; put the tproxy
+# routing back while Sota runs with it.
+
+[ "$ACTION" = ifup ] || exit 0
+[ -s /var/etc/sota/tproxy.nft ] || exit 0
+/usr/libexec/sota/sota-ctl tproxy refresh >/dev/null 2>&1

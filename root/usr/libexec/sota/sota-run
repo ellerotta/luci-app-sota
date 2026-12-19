@@ -1,7 +1,8 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 # Runs Sota's sing-box under procd: restarts it, turns auto_redirect off when
-# the kernel refuses it, and gives up after three crashes within 10 s each.
+# the kernel refuses it (LAN traffic then takes the tproxy inbound where
+# nftables can), and gives up after three crashes within 10 s each.
 
 BOX=/usr/libexec/sota/sota-box
 CTL=/usr/libexec/sota/sota-ctl
@@ -15,6 +16,7 @@ trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -f "
 crashes=0
 while :; do
 	t0=$(date +%s)
+	"$CTL" tproxy up >/dev/null 2>&1
 	"$BOX" run -c "$CONF" -D /var/lib/sota --disable-color &
 	pid=$!
 	echo "$pid" > "$PIDFILE"
@@ -27,7 +29,7 @@ while :; do
 	case "$last" in
 	*auto-redirect*)
 		if [ ! -e "$NO_REDIRECT" ]; then
-			logger -t sota -p daemon.warn "auto_redirect is not supported here, using auto_route only"
+			logger -t sota -p daemon.warn "auto_redirect is not supported here, using auto_route and tproxy"
 			mkdir -p /etc/sota && touch "$NO_REDIRECT"
 			"$CTL" gen >/dev/null 2>&1
 			continue

@@ -43,12 +43,33 @@ function has_warning(warnings, re) {
 	return false;
 }
 
-const singbox = (() => {
-	let p = fs.popen('command -v sing-box 2>/dev/null');
+function which(cmd) {
+	let p = fs.popen(`command -v ${cmd} 2>/dev/null`);
 	let path = trim(p.read('all') ?? '');
 	p.close();
 	return path != '' ? path : null;
-})();
+}
+
+const singbox = which('sing-box');
+const nft = which('nft');
+let nft_checked = false;
+
+// `nft -c` asks the kernel, so it needs CAP_NET_ADMIN and the modules; an
+// unprivileged run skips it.
+function check_nft(text, what) {
+	if (!nft)
+		return;
+	let path = `/tmp/sota-test-${what}.nft`;
+	fs.writefile(path, text);
+	let p = fs.popen(`${nft} -c -f ${path} 2>&1`);
+	let out = p.read('all');
+	let rc = p.close();
+	fs.unlink(path);
+	if (rc != 0 && match(out, /Operation not permitted/))
+		return;
+	nft_checked = true;
+	ok(rc == 0, `nft -c (${what}): ${out}`);
+}
 
 // sing-box opens local rule sets while checking, so compile tiny stand-ins.
 function check_config(cfg, what) {
@@ -257,11 +278,52 @@ ok(!adapt.version_ge([ 1, 11, 9 ], [ 1, 12 ]), 'version_ge older');
 	check_config(adapt.build({ ...r, clash: { port: 29090, secret: 'x' } }).config, 'connect-tun');
 }
 
+// Full tunnel without auto_redirect: LAN traffic through a tproxy inbound.
+{
+	let r = adapt.extract(json(fixture('connect.json')).configuration, '1.12.22');
+	let c = adapt.build({ ...r, tun: { auto_redirect: false, exclude: [ '198.51.100.10' ] }, tproxy: { port: 29091 },
+		clash: { port: 29090, secret: 'x' } }).config;
+	let tun = find(c.inbounds, 'tun-in');
+	ok(tun.auto_route && !tun.auto_redirect, 'tproxy: router traffic stays on auto_route');
+	eq(find(c.inbounds, 'tproxy-in'), { type: 'tproxy', tag: 'tproxy-in', listen: '127.0.0.1', listen_port: 29091 },
+		'tproxy: inbound on loopback, TCP and UDP');
+	ok(find(adapt.build({ ...r, mode: 'proxy', tproxy: { port: 29091 } }).config.inbounds, 'tproxy-in') == null,
+		'tproxy: none in proxy mode');
+	ok(find(adapt.build({ ...r }).config.inbounds, 'tproxy-in') == null, 'tproxy: none unless asked for');
+	check_config(c, 'tproxy');
+
+	let text = adapt.tproxy_nft({ port: 29091, lan: [ 'br-lan', 'br-lan', 'bad name' ],
+		exclude: [ '198.51.100.10', '10.1.2.3', '2001:db8::1', 'junk', '255.255.255.255' ] });
+	let lines = map(split(text, '\n'), l => trim(l));
+	eq(slice(lines, 0, 2), [ 'table ip sota', 'delete table ip sota' ], 'nft: replaces its own table in one go');
+	ok('iifname != { "br-lan" } return' in lines, 'nft: LAN interface only, bad names dropped');
+	ok('ct direction reply return' in lines, 'nft: replies to inbound connections (port forwards) untouched');
+	ok('fib daddr type local return' in lines, 'nft: traffic to the router itself untouched');
+	eq(split(match(text, /elements = \{ ([^}]*) \}/)?.[1] ?? '', ', '), [ '0.0.0.0/8', '127.0.0.0/8', '240.0.0.0/4',
+		'10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '100.64.0.0/10', '169.254.0.0/16', '224.0.0.0/4',
+		'198.51.100.10/32' ], 'nft: the tun exclusions, IPv4 only, plus addresses never routed');
+	ok('meta l4proto tcp socket transparent 1 meta mark set meta mark | 0x08000000 accept' in lines,
+		'nft: established TCP found by its socket');
+	ok('meta l4proto { tcp, udp } tproxy to 127.0.0.1:29091 meta mark set meta mark | 0x08000000 counter accept' in lines,
+		'nft: TCP and UDP to the tproxy inbound');
+	ok(!match(text, /ct mark|numgen|jhash|quota|table inet|table bridge|masquerade|redirect/),
+		'nft: no conntrack marks, numgen, jhash, quota, NAT or fib outside the ip family');
+	ok(adapt.TPROXY.priority < 9000, 'nft: fwmark rule ahead of sing-tun auto_route rules');
+	ok((adapt.TPROXY.mark & (0x2023 | 0x2024)) == 0, 'nft: mark bit apart from sing-tun marks');
+	check_nft(text, 'tproxy');
+
+	let err = null;
+	try { adapt.tproxy_nft({ port: 29091, lan: [ 'bad name' ] }); }
+	catch (e) { err = e.message; }
+	ok(err && match(err, /LAN interface/), 'nft: refuses without a LAN interface');
+}
+
 // DNS spec parsing.
 eq(adapt.parse_dns('https://1.1.1.1/dns-query'), { type: 'https', server: '1.1.1.1', path: '/dns-query' }, 'parse_dns https');
 eq(adapt.parse_dns('9.9.9.9'), { type: 'udp', server: '9.9.9.9' }, 'parse_dns bare');
 eq(adapt.parse_dns('tcp://[2606:4700:4700::1111]:53'), { type: 'tcp', server: '2606:4700:4700::1111', server_port: 53 }, 'parse_dns v6');
 eq(adapt.parse_dns('ftp://x'), null, 'parse_dns rejects junk');
 
-printf('%d passed, %d failed%s\n', passed, failed, singbox ? '' : ' (sing-box not found, schema checks skipped)');
+printf('%d passed, %d failed%s%s\n', passed, failed, singbox ? '' : ' (sing-box not found, schema checks skipped)',
+	nft_checked ? '' : ' (nft not usable, rule checks skipped)');
 exit(failed ? 1 : 0);

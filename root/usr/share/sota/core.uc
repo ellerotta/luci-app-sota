@@ -46,6 +46,8 @@ const INIT = '/etc/init.d/sota';
 const RUN = '/var/run/sota';
 const CONF_DIR = '/var/etc/sota';
 const CONF = `${CONF_DIR}/config.json`;
+// nftables rules for the tproxy inbound; present only while gen() chose it.
+const TPROXY_NFT = `${CONF_DIR}/tproxy.nft`;
 const WORK = '/var/lib/sota';
 const PERSIST = '/etc/sota';
 const SESSION = `${PERSIST}/session.json`;
@@ -62,7 +64,8 @@ const DEFAULTS = {
 	listen_lan: '1', gate_id: '', selected: 'auto', stop_podkop: '0', log_level: 'warn',
 	dns_remote: 'udp://1.1.1.1', dns_direct: 'udp://77.88.8.8',
 	clash_port: '29090', tun_stack: 'gvisor', tun_mtu: '1500', api_base: '',
-	split: '1', split_mode: 'bypass', bypass_sota: '1', rules_storage: 'tmpfs', rules_interval: '24'
+	split: '1', split_mode: 'bypass', bypass_sota: '1', rules_storage: 'tmpfs', rules_interval: '24',
+	lan_tproxy: '1', tproxy_port: '29091'
 };
 
 // UCI lists: favourite locations, Sota lists switched off, the user's domains.
@@ -711,6 +714,34 @@ function lan_address() {
 	catch (e) { return null; }
 }
 
+function lan_device() {
+	let r = run('ubus call network.interface.lan status');
+	try { let s = json(r.out); return s?.l3_device ?? s?.device; }
+	catch (e) { return null; }
+}
+
+// Full tunnel without auto_redirect: LAN TCP/UDP goes to a tproxy inbound
+// instead of the much slower userspace tun stack, if nftables here has
+// tproxy, socket and fib (checked with `nft -c`). Returns the rules file
+// to install with the config, or a warning.
+function tproxy_prepare(c, exclude) {
+	let dev = lan_device();
+	if (!dev)
+		return { warning: 'no LAN device, LAN traffic stays on the tun stack' };
+	let nft;
+	try { nft = adapt.tproxy_nft({ port: +c.tproxy_port, lan: [ dev ], exclude }); }
+	catch (e) { return { warning: `${e.message}, LAN traffic stays on the tun stack` }; }
+	ensure_dirs();
+	let next = `${TPROXY_NFT}.next`;
+	write_file(next, nft);
+	let chk = run(`nft -c -f ${q(next)}`);
+	if (chk.code != 0) {
+		fs.unlink(next);
+		return { warning: `nftables can't do tproxy here, LAN traffic stays on the tun stack: ${chk.out}` };
+	}
+	return { next };
+}
+
 function clash_secret() {
 	ensure_dirs();
 	let path = `${RUN}/clash.secret`;
@@ -789,6 +820,16 @@ function gen() {
 
 	let bypass = c.bypass_sota == '1' ? sota_networks(ex.proxies) : [];
 
+	let redirect = !fs.access(NO_REDIRECT);
+	let tp = null;
+	if (c.mode != 'proxy' && !redirect && c.lan_tproxy == '1') {
+		let t = tproxy_prepare(c, keys(exclude));
+		if (t.next)
+			tp = t;
+		else
+			push(warnings, t.warning);
+	}
+
 	let listen = [ '127.0.0.1' ];
 	if (c.listen_lan == '1') {
 		let lan = lan_address();
@@ -800,7 +841,8 @@ function gen() {
 		proxies: ex.proxies, group: ex.group, version,
 		mode: c.mode, mixed_port: +c.mixed_port, listen,
 		tun: { mtu: +c.tun_mtu, stack: c.tun_stack, exclude: keys(exclude),
-		       auto_redirect: !fs.access(NO_REDIRECT) },
+		       auto_redirect: redirect },
+		tproxy: tp ? { port: +c.tproxy_port } : null,
 		dns: { remote: c.dns_remote, direct: c.dns_direct },
 		split: split_opts, bypass, selected: c.selected, log_level: c.log_level,
 		clash: { port: +c.clash_port, secret: clash_secret() }
@@ -813,11 +855,17 @@ function gen() {
 	let chk = run(`${SINGBOX} check -c ${q(next)}`);
 	if (chk.code != 0) {
 		fs.unlink(next);
+		if (tp)
+			fs.unlink(tp.next);
 		let msg = replace(chk.out, /\x1b\[[0-9;]*m/g, '');
 		log(`generated config failed sing-box check: ${msg}`, 'err');
 		return { ok: false, error: { code: 'check_failed', message: msg }, warnings };
 	}
 	fs.rename(next, CONF);
+	if (tp)
+		fs.rename(tp.next, TPROXY_NFT);
+	else
+		fs.unlink(TPROXY_NFT);
 	for (let w in warnings)
 		log(`config: ${w}`, 'notice');
 	return { ok: true, warnings };
@@ -843,6 +891,41 @@ function proc_uptime(pid) {
 
 function service(action) {
 	return system(`${INIT} ${action} >/dev/null 2>&1`);
+}
+
+// Installs the tproxy rules gen() chose, or removes them.
+//   'up'      sota-run, before each sing-box start: install or remove
+//   'refresh' iface hotplug: reinstall while sing-box runs (netifd drops
+//             ip rules and lo routes when it restarts)
+//   'down'    poststop
+// Order matters: the nft table without the fwmark rule drops LAN traffic,
+// so the rule goes in first and comes out last.
+function tproxy(action) {
+	let T = adapt.TPROXY;
+	let sel = sprintf('fwmark 0x%x/0x%x table %d priority %d', T.mark, T.mark, T.route_table, T.priority);
+	let want = action != 'down' && fs.access(TPROXY_NFT);
+	if (action == 'refresh' && !(want && box_pid()))
+		return { ok: true, active: false };
+
+	if (want) {
+		let r = run(`ip -4 route replace local default dev lo table ${T.route_table} && ` +
+			`{ ip -4 rule list | grep -q '^${T.priority}:.*lookup ${T.route_table}' || ip -4 rule add ${sel}; } && ` +
+			`nft -f ${q(TPROXY_NFT)}`);
+		if (r.code == 0) {
+			if (action == 'up')
+				log(`LAN TCP/UDP goes to the tproxy inbound on port ${+conf().tproxy_port} (no auto_redirect here)`, 'notice');
+			return { ok: true, active: true };
+		}
+		log(`could not set up tproxy, LAN traffic stays on the tun stack: ${r.out}`, 'err');
+	}
+
+	let had = system(`nft delete table ip ${T.table} 2>/dev/null`) == 0;
+	for (let i = 0; i < 8 && system(`ip -4 rule del ${sel} 2>/dev/null`) == 0; i++)
+		had = true;
+	system(`ip -4 route del local default dev lo table ${T.route_table} 2>/dev/null`);
+	if (had)
+		log('tproxy rules removed');
+	return want ? { ok: false, error: { code: 'tproxy_failed', message: 'could not set up tproxy' } } : { ok: true, active: false };
 }
 
 function locations(opts) {
@@ -1469,6 +1552,7 @@ function prestart() {
 }
 
 function poststop() {
+	tproxy('down');
 	if (fs.access(`${RUN}/podkop-stopped`)) {
 		fs.unlink(`${RUN}/podkop-stopped`);
 		if (system('/etc/init.d/podkop enabled') == 0) {
@@ -1482,6 +1566,6 @@ function poststop() {
 return {
 	VERSION, CONF, WORK, BOX, conf, api, profile, locations, connect, disconnect, gen, status, ping,
 	test_delay, select, rulesets, rules_update, rules_update_bg, logs, settings_get, settings_set,
-	set_key, forget_key, brand_set, podkop_disable, prestart, poststop, giveup, actualize, set_sync,
+	set_key, forget_key, brand_set, podkop_disable, prestart, poststop, giveup, actualize, set_sync, tproxy,
 	normalize_profile, normalize_locations, classify, iso_to_epoch, emoji_cc, sota_lists
 };

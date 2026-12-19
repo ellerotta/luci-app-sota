@@ -10,7 +10,8 @@ const core = loadfile('/usr/share/sota/core.uc')();
 function usage() {
 	warn('usage: sota-ctl <command> [args]\n' +
 		'  status | profile | locations [refresh] | connect [gate_id] | disconnect\n' +
-		'  gen | prestart | poststop | rules-update [force|stale|missing] | logs [lines]\n');
+		'  gen | prestart | poststop | rules-update [force|stale|missing] | logs [lines]\n' +
+		'  tproxy [up|refresh|down]\n');
 	exit(2);
 }
 
@@ -31,6 +32,7 @@ case 'actualize':    r = { ok: true, base: core.actualize(arg == 'force') }; bre
 case 'giveup':       r = core.giveup(join(' ', slice(ARGV, 1))); break;
 case 'rules-update': r = core.rules_update(arg in [ 'force', 'stale', 'missing' ] ? arg : 'missing'); break;
 case 'logs':         r = core.logs(arg); break;
+case 'tproxy':       r = core.tproxy(arg in [ 'refresh', 'down' ] ? arg : 'up'); break;
 default:             usage();
 }
 
