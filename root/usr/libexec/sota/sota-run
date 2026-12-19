@@ -2,25 +2,70 @@
 # SPDX-License-Identifier: MIT
 # Runs Sota's sing-box under procd: restarts it, turns auto_redirect off when
 # the kernel refuses it (LAN traffic then takes the tproxy inbound where
-# nftables can), and gives up after three crashes within 10 s each.
+# nftables can), and gives up after three crashes in a row (a run shorter
+# than 10 s, or one that failed within a minute).
 
 BOX=/usr/libexec/sota/sota-box
 CTL=/usr/libexec/sota/sota-ctl
 CONF=/var/etc/sota/config.json
 PIDFILE=/var/run/sota.pid
 NO_REDIRECT=/etc/sota/no-auto-redirect
+# sing-box closes within 10 s or exits fatally; the init script's
+# term_timeout leaves room for this and a command in progress.
+STOP_WAIT=12
+
+# Running sing-box processes with our config, not only the one in the
+# pidfile: one left behind by an earlier sota-run still holds cache.db.
+boxes() {
+	grep -lsF "$CONF" /proc/[0-9]*/cmdline | while read -r f; do
+		p=${f#/proc/}
+		p=${p%/cmdline}
+		grep -qsF "$BOX" "$f" && printf '%s ' "$p"
+	done
+}
+
+stop_leftovers() {
+	left=$(boxes)
+	[ -n "$left" ] || return 0
+	logger -t sota -p daemon.warn "stopping a leftover sing-box (pid ${left% })"
+	# shellcheck disable=SC2086
+	kill $left 2>/dev/null
+	n=0
+	while [ "$n" -lt "$STOP_WAIT" ]; do
+		sleep 1
+		left=$(boxes)
+		[ -n "$left" ] || return 0
+		n=$((n + 1))
+	done
+	# shellcheck disable=SC2086
+	kill -KILL $left 2>/dev/null
+	sleep 1
+}
+
+# Stops our own sing-box, with SIGKILL after STOP_WAIT s, so procd never has
+# to kill this script and leave sing-box behind.
+stop_box() {
+	[ -n "$pid" ] && kill "$pid" 2>/dev/null || return 0
+	( sleep "$STOP_WAIT"; kill -KILL "$pid" 2>/dev/null ) &
+	dog=$!
+	wait "$pid" 2>/dev/null
+	kill "$dog" 2>/dev/null
+}
 
 pid=
-trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; rm -f "$PIDFILE"; exit 0' TERM INT
+trap 'stop_box; rm -f "$PIDFILE"; exit 0' TERM INT
 
 crashes=0
 while :; do
+	stop_leftovers
 	t0=$(date +%s)
 	"$CTL" tproxy up >/dev/null 2>&1
 	"$BOX" run -c "$CONF" -D /var/lib/sota --disable-color &
 	pid=$!
 	echo "$pid" > "$PIDFILE"
 	wait "$pid"
+	rc=$?
+	pid=
 	sleep 1
 	rm -f "$PIDFILE"
 	# procd tags sing-box's output with this script's name and pid.
@@ -37,7 +82,10 @@ while :; do
 		;;
 	esac
 
-	if [ $(( $(date +%s) - t0 )) -lt 10 ]; then
+	# sing-box exits non-zero on FATAL; some of those (a cache-file timeout)
+	# take 10 s themselves.
+	took=$(( $(date +%s) - t0 ))
+	if [ "$took" -lt 10 ] || { [ "$rc" -ne 0 ] && [ "$took" -lt 60 ]; }; then
 		crashes=$((crashes + 1))
 	else
 		crashes=0

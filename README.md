@@ -232,7 +232,9 @@ OpenWrt 24.10 and sing-box 1.12 for schema checks), then the LuCI ipk, the four 
   restarts, and removed when the service stops. The LAN device is `lan_device` if set, else
   netifd's `lan`, else `br-lan`, else the device with the LAN address.
   `uci set sota.main.lan_tproxy=0` keeps LAN traffic
-  on the TUN. After three fast crashes `sota-run` gives up, records why
+  on the TUN. Before each start `sota-run` stops any sing-box still running with Sota's config,
+  and on stop it gives sing-box 12 s before killing it. After three crashes in a row (a run under
+  10 s, or one that failed within a minute) `sota-run` gives up, records why
   and disables Sota, so the router falls back to its normal routing. The default TUN stack is
   gvisor, which doesn't depend on the firewall accepting input from `sota-tun`.
 - `/usr/share/sota/core.uc` talks to the API with curl (`X-Access-Key` and `X-HwID`, short timeouts),
