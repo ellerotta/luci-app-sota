@@ -114,12 +114,25 @@ function write_json(path, obj, mode) {
 	return write_file(path, sprintf('%J', obj), mode);
 }
 
+// Creates every missing level; /var/lib doesn't exist on a fresh boot.
+function mkdir_p(path, mode) {
+	let cur = '';
+	for (let part in split(path, '/')) {
+		if (part == '')
+			continue;
+		cur += `/${part}`;
+		if (!fs.stat(cur))
+			fs.mkdir(cur, cur == path ? (mode ?? 0o755) : 0o755);
+	}
+	return fs.stat(path)?.type == 'directory';
+}
+
 function ensure_dirs() {
 	for (let d in [ RUN, CONF_DIR, PERSIST ]) {
-		fs.mkdir(d, 0o700);
+		mkdir_p(d, 0o700);
 		fs.chmod(d, 0o700);
 	}
-	fs.mkdir(WORK, 0o755);
+	mkdir_p(WORK, 0o755);
 }
 
 function new_hwid() {
@@ -1125,6 +1138,16 @@ function rulesets() {
 	};
 }
 
+// Writes a rule set through a private temporary name; returns null or the error.
+function put_rule_set(path, data) {
+	let tmp = `${path}.${random_hex(4)}.tmp`;
+	if (fs.writefile(tmp, data) != null && fs.rename(tmp, path))
+		return null;
+	let err = fs.error() ?? 'unknown error';
+	fs.unlink(tmp);
+	return err;
+}
+
 function srs_valid(path) {
 	let f = fs.open(path, 'r');
 	if (!f)
@@ -1138,19 +1161,24 @@ function srs_valid(path) {
 // proxy). Runs in the background from the UI and hourly from the service.
 //   mode: 'force' | 'stale' | 'missing'
 function rules_update(mode) {
-	if (rules_job_running())
+	// The UI, connect and the hourly instance can start updates at the same
+	// moment; only one may write the rule sets.
+	ensure_dirs();
+	let lock = fs.open(`${RUN}/rules.lock`, 'w');
+	if (!lock || !lock.lock('xn')) {
+		lock?.close();
 		return { ok: false, error: { code: 'busy', message: 'An update is already running' } };
+	}
 
 	let c = conf();
 	let session = read_session();
 	let pid = +split(fs.readfile('/proc/self/stat') ?? '0', ' ')[0];
 	let job = { running: true, pid, started: time(), results: {} };
-	ensure_dirs();
 	write_json(RULES_JOB, job, 0o644);
 
 	let dir = rules_dir(c);
 	let dl = `/tmp/sota-rules.${pid}`;
-	fs.mkdir(dir, 0o755);
+	mkdir_p(dir, 0o755);
 	fs.mkdir(dl, 0o700);
 	let max_age = (+c.rules_interval || 24) * 3600;
 	let present = () => join(',', map(filter(list_sets(sota_lists(c, session), true), s => s.present), s => s.tag));
@@ -1180,10 +1208,16 @@ function rules_update(mode) {
 			let free = c.rules_storage == 'overlay' ? df_free_kb(dir) : null;
 			if (free != null && free * 1024 < size + 524288)
 				res = { ok: false, error: 'not enough space on the overlay' };
-			else if (fs.writefile(`${s.path}.tmp`, fs.readfile(tmp)) == null || !fs.rename(`${s.path}.tmp`, s.path))
-				res = { ok: false, error: `could not write ${s.path}` };
-			else
-				res = { ok: true, size };
+			else {
+				let data = fs.readfile(tmp);
+				let err = put_rule_set(s.path, data);
+				if (err) {
+					log(`rule set ${s.tag}: writing ${s.path} failed (${err}), retrying`, 'notice');
+					mkdir_p(dir, 0o755);
+					err = put_rule_set(s.path, data);
+				}
+				res = err ? { ok: false, error: `could not write ${s.path}: ${err}` } : { ok: true, size };
+			}
 		}
 		fs.unlink(tmp);
 		job.results[s.tag] = res;
@@ -1205,6 +1239,7 @@ function rules_update(mode) {
 	job.finished = time();
 	job.reloaded = reloaded;
 	write_json(RULES_JOB, job, 0o644);
+	lock.close();
 	return { ok: true, job };
 }
 
