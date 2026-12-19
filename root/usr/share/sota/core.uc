@@ -65,7 +65,7 @@ const DEFAULTS = {
 	dns_remote: 'udp://1.1.1.1', dns_direct: 'udp://77.88.8.8',
 	clash_port: '29090', tun_stack: 'gvisor', tun_mtu: '1500', api_base: '',
 	split: '1', split_mode: 'bypass', bypass_sota: '1', rules_storage: 'tmpfs', rules_interval: '24',
-	lan_tproxy: '1', tproxy_port: '29091'
+	lan_tproxy: '1', tproxy_port: '29091', lan_device: ''
 };
 
 // UCI lists: favourite locations, Sota lists switched off, the user's domains.
@@ -714,10 +714,16 @@ function lan_address() {
 	catch (e) { return null; }
 }
 
-function lan_device() {
-	let r = run('ubus call network.interface.lan status');
-	try { let s = json(r.out); return s?.l3_device ?? s?.device; }
-	catch (e) { return null; }
+function lan_device(c) {
+	let st = null;
+	try { st = json(run('ubus call network.interface.lan status').out); }
+	catch (e) { }
+	let address = lan_address();
+	return adapt.lan_device({
+		configured: c.lan_device, netifd: st?.l3_device ?? st?.device,
+		devices: fs.lsdir('/sys/class/net') ?? [], address,
+		ip_addr: address ? run('ip -4 addr show').out : ''
+	});
 }
 
 // Full tunnel without auto_redirect: LAN TCP/UDP goes to a tproxy inbound
@@ -725,9 +731,11 @@ function lan_device() {
 // tproxy, socket and fib (checked with `nft -c`). Returns the rules file
 // to install with the config, or a warning.
 function tproxy_prepare(c, exclude) {
-	let dev = lan_device();
+	let dev = lan_device(c);
 	if (!dev)
-		return { warning: 'no LAN device, LAN traffic stays on the tun stack' };
+		return { warning: c.lan_device != '' ?
+			`lan_device '${c.lan_device}' is not a device name, LAN traffic stays on the tun stack` :
+			'no LAN device found (set lan_device), LAN traffic stays on the tun stack' };
 	let nft;
 	try { nft = adapt.tproxy_nft({ port: +c.tproxy_port, lan: [ dev ], exclude }); }
 	catch (e) { return { warning: `${e.message}, LAN traffic stays on the tun stack` }; }

@@ -46,6 +46,7 @@ const PRIVATE_V6 = [ 'fc00::/7', 'fe80::/10' ];
 const TPROXY = { table: 'sota', mark: 0x08000000, route_table: 216, priority: 2080 };
 // Never proxied: besides the tun's exclusions, addresses a tun never sees.
 const TPROXY_V4 = [ '0.0.0.0/8', '127.0.0.0/8', '240.0.0.0/4' ];
+const IFNAME_RE = /^[A-Za-z0-9._@-]{1,15}$/;
 
 // Field schemas. A value of `1` keeps the field as-is, a string names a
 // nested schema, an object adds a `since` version: { s: 1, since: [1, 13] }.
@@ -531,7 +532,7 @@ function build(opts) {
 //   lan       [ ifnames ] whose traffic is proxied
 //   exclude   [ addresses ] kept out like the tun's exclude (IPv4 used)
 function tproxy_nft(opts) {
-	let lan = uniq(filter(opts.lan ?? [], d => match(`${d}`, /^[A-Za-z0-9._@-]{1,15}$/)));
+	let lan = uniq(filter(opts.lan ?? [], d => match(`${d}`, IFNAME_RE)));
 	if (!length(lan))
 		die('tproxy needs a LAN interface');
 	let exclude = [ ...TPROXY_V4, ...PRIVATE_V4,
@@ -563,7 +564,38 @@ function tproxy_nft(opts) {
 	]);
 }
 
+// The LAN device whose traffic tproxy takes. Not every router has a netifd
+// `lan` interface; some create br-lan themselves.
+// opts:
+//   configured   UCI lan_device; used as-is when set ('' = auto)
+//   netifd       l3_device of netifd's lan interface, if any
+//   devices      [ names of existing devices ]
+//   address      the LAN IPv4 address
+//   ip_addr      output of `ip -4 addr show` (iproute2 or busybox)
+// Returns the configured device, else netifd's, else br-lan, else the
+// device holding the LAN address; null when nothing fits.
+function lan_device(opts) {
+	let configured = `${opts.configured ?? ''}`;
+	if (configured != '')
+		return match(configured, IFNAME_RE) ? configured : null;
+	let exists = d => d != null && match(`${d}`, IFNAME_RE) && (d in (opts.devices ?? []));
+	if (exists(opts.netifd))
+		return opts.netifd;
+	if (exists('br-lan'))
+		return 'br-lan';
+	if (!opts.address)
+		return null;
+	let dev = null, m;
+	for (let line in split(opts.ip_addr ?? '', '\n')) {
+		if ((m = match(line, /^\d+: ([^:@ ]+)[@:]/)))
+			dev = m[1];
+		else if (dev && (m = match(line, /^\s+inet ([0-9.]+)\//)) && m[1] == opts.address)
+			return dev;
+	}
+	return null;
+}
+
 return {
 	BASE_VERSION, TPROXY, parse_version, version_ge, extract, parse_dns,
-	build, tproxy_nft
+	build, tproxy_nft, lan_device
 };

@@ -318,6 +318,30 @@ ok(!adapt.version_ge([ 1, 11, 9 ], [ 1, 12 ]), 'version_ge older');
 	ok(err && match(err, /LAN interface/), 'nft: refuses without a LAN interface');
 }
 
+// LAN device for tproxy, with and without a netifd lan interface.
+{
+	let ip_addr = join('\n', [
+		'1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN qlen 1000',
+		'    inet 127.0.0.1/8 scope host lo',
+		'4: eth0.2@eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP qlen 1000',
+		'    inet 203.0.113.7/24 brd 203.0.113.255 scope global eth0.2',
+		'7: lanbr: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP qlen 1000',
+		'    inet 10.0.1.1/24 brd 10.0.1.255 scope global lanbr',
+		''
+	]);
+	let devices = [ 'lo', 'eth0', 'eth0.2', 'lanbr', 'br-lan' ];
+	eq(adapt.lan_device({ configured: 'eth1', netifd: 'lanbr', devices }), 'eth1', 'lan device: configured wins');
+	eq(adapt.lan_device({ configured: 'not a name', devices }), null, 'lan device: bad configured name refused');
+	eq(adapt.lan_device({ configured: '', netifd: 'lanbr', devices }), 'lanbr', 'lan device: netifd lan');
+	eq(adapt.lan_device({ netifd: 'gone', devices, address: '10.0.1.1', ip_addr }), 'br-lan',
+		'lan device: br-lan when netifd has none');
+	eq(adapt.lan_device({ devices: [ 'lo', 'lanbr' ], address: '10.0.1.1', ip_addr }), 'lanbr',
+		'lan device: the device holding the LAN address');
+	eq(adapt.lan_device({ devices: [ 'lo' ], address: '203.0.113.7', ip_addr }), 'eth0.2',
+		'lan device: vlan device name without its parent');
+	eq(adapt.lan_device({ devices: [ 'lo' ], address: '10.0.1.2', ip_addr }), null, 'lan device: none found');
+}
+
 // DNS spec parsing.
 eq(adapt.parse_dns('https://1.1.1.1/dns-query'), { type: 'https', server: '1.1.1.1', path: '/dns-query' }, 'parse_dns https');
 eq(adapt.parse_dns('9.9.9.9'), { type: 'udp', server: '9.9.9.9' }, 'parse_dns bare');

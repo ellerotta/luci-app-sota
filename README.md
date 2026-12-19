@@ -229,7 +229,9 @@ OpenWrt 24.10 and sing-box 1.12 for schema checks), then the LuCI ipk, the four 
   (`tproxy_port`) takes it, through the table `ip sota` (`/var/etc/sota/tproxy.nft`), the rule
   `fwmark 0x8000000/0x8000000 lookup 216` at priority 2080 and `local default dev lo` in table 216.
   They are set up before each sing-box start, put back by an iface hotplug script after netifd
-  restarts, and removed when the service stops. `uci set sota.main.lan_tproxy=0` keeps LAN traffic
+  restarts, and removed when the service stops. The LAN device is `lan_device` if set, else
+  netifd's `lan`, else `br-lan`, else the device with the LAN address.
+  `uci set sota.main.lan_tproxy=0` keeps LAN traffic
   on the TUN. After three fast crashes `sota-run` gives up, records why
   and disables Sota, so the router falls back to its normal routing. The default TUN stack is
   gvisor, which doesn't depend on the firewall accepting input from `sota-tun`.
