@@ -42,7 +42,9 @@ any terminal on Linux, PowerShell on Windows 10/11 (it has `ssh` and `scp` built
 
 2. **Download the packages** from the [latest release](https://github.com/ellerotta/luci-app-sota/releases):
    `luci-app-sota_<version>_all.ipk`, the `sota-nl_<version>_<your architecture>.ipk` from step 1,
-   and `SHA256SUMS`. In the download folder, check them:
+   and `SHA256SUMS`. On OpenWrt 25.12 and newer take the `.apk` files instead:
+   `luci-app-sota-<version>.apk` and `sota-nl-<version>_<your architecture>.apk`. In the download
+   folder, check them:
 
    ```sh
    sha256sum -c SHA256SUMS --ignore-missing
@@ -73,6 +75,13 @@ any terminal on Linux, PowerShell on Windows 10/11 (it has `ssh` and `scp` built
    `opkg update` fetches the package lists so opkg can pull in the dependencies (sing-box, curl,
    kmod-tun and a few ucode modules); you can skip it if they are already installed. You should
    see "Configuring sota-nl." and "Configuring luci-app-sota." at the end.
+
+   On OpenWrt 25.12 and newer (apk instead of opkg; the packages are unsigned):
+
+   ```sh
+   apk update
+   apk add --allow-untrusted /tmp/sota-nl-*.apk /tmp/luci-app-sota-*.apk
+   ```
 
 5. **Stop podkop or any other sing-box setup** if the router runs one. Full tunnel mode needs to
    own the router's routing. The Sota page offers to do this for you; by hand:
@@ -120,7 +129,8 @@ any terminal on Linux, PowerShell on Windows 10/11 (it has `ssh` and `scp` built
     - *The tunnel stops after a few seconds*: Sota gives up after three crashes in a row and
       restores normal routing. The reason is on the Logs tab, or run `logread | grep sota` on the
       router.
-    - **Uninstall or go back:** run `opkg remove luci-app-sota sota-nl` on the router. If you used
+    - **Uninstall or go back:** run `opkg remove luci-app-sota sota-nl` (on 25.12
+      `apk del luci-app-sota sota-nl`) on the router. If you used
       podkop, turn it back on with `/etc/init.d/podkop enable; /etc/init.d/podkop start`.
 
 ## Features
@@ -176,8 +186,16 @@ opkg install sing-box curl kmod-tun rpcd-mod-ucode ucode-mod-fs ucode-mod-uci
 opkg install /tmp/sota-nl_*_<your arch>.ipk /tmp/luci-app-sota_*_all.ipk
 ```
 
-`opkg print-architecture` shows the router's architecture (an armv7 router may report
-`arm_cortex-a15_neon-vfpv4`). Then open **Services → Sota**, upload `brand.json` under
+On 25.12 and newer:
+
+```sh
+apk update
+apk add sing-box curl kmod-tun rpcd-mod-ucode ucode-mod-fs ucode-mod-uci
+apk add --allow-untrusted /tmp/sota-nl-*_<your arch>.apk /tmp/luci-app-sota-*.apk
+```
+
+`opkg print-architecture` (on 25.12 `cat /etc/apk/arch`) shows the router's architecture (an
+armv7 router may report `arm_cortex-a15_neon-vfpv4`). Then open **Services → Sota**, upload `brand.json` under
 Settings → Client release file and enter the access key. The package's postinst reloads rpcd and clears the LuCI cache.
 For full tunnel with LAN clients, reload the firewall once after installing (`/etc/init.d/firewall reload`)
 so the fw4 drop-in is loaded.
@@ -186,8 +204,8 @@ so the fw4 drop-in is loaded.
 
 GitHub Actions builds every push to `main`, every pull request and every `v*` tag
 ([workflow](.github/workflows/build.yml)): Go and adapter tests (with ucode as shipped in
-OpenWrt 24.10 and sing-box 1.12 and 1.13 for schema checks), then the LuCI ipk, the four sota-nl ipks and
-`SHA256SUMS`.
+OpenWrt 24.10 and sing-box 1.12 and 1.13 for schema checks), then the LuCI package and the five
+sota-nl packages as .ipk (24.10) and .apk (25.12), and `SHA256SUMS`.
 
 - Every run keeps the packages as the `packages` artifact on its
   [Actions](https://github.com/ellerotta/luci-app-sota/actions) page; `v*` tags also become a
@@ -202,11 +220,15 @@ OpenWrt 24.10 and sing-box 1.12 and 1.13 for schema checks), then the LuCI ipk, 
 ## Build
 
 - **Without the SDK:** `./build-ipk.sh` writes `dist/luci-app-sota_<version>-r<release>-<count>.<sha>_all.ipk`
-  and `dist/sota-nl_<same version>_<arch>.ipk` for arm_cortex-a15_neon-vfpv4, aarch64_generic, x86_64
-  and mipsel_24kc (Go is needed; `SOTA_NL_ARCHES` picks a subset).
+  and `dist/sota-nl_<same version>_<arch>.ipk` for arm_cortex-a15_neon-vfpv4, arm_cortex-a7_neon-vfpv4,
+  aarch64_generic, x86_64 and mipsel_24kc (Go is needed; `SOTA_NL_ARCHES` picks a subset).
   The version comes from `PKG_VERSION`/`PKG_RELEASE` in the Makefile plus the commit count and short git sha (so opkg sees upgrades as newer)
   (`-dirty` with uncommitted changes). It uses GNU ar when available, otherwise a gzipped tar like
   OpenWrt's own `ipkg-build`; opkg installs both.
+- **For 25.12 without the SDK:** `APK=<apk-tools 3> ./build-apk.sh` writes
+  `dist/luci-app-sota-<version>_p<count>-r<release>.apk` and
+  `dist/sota-nl-<same version>_<arch>.apk` for the same architectures (Linux only; any apk-tools 3
+  binary does, e.g. `staging_dir/host/bin/apk` of a 25.12 image builder). The packages are unsigned.
 - **In a feed:** copy the directory to `feeds/luci/applications/luci-app-sota` and build it as any
   LuCI app (`luci.mk`). It depends on `sota-nl`, which the feed doesn't have; install the
   `sota-nl` ipk from `build-ipk.sh` alongside it.

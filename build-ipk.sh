@@ -1,12 +1,14 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
 #
-# Builds the packages without the OpenWrt SDK:
+# Builds the packages for OpenWrt 24.10 (opkg) without the OpenWrt SDK:
 #   dist/luci-app-sota_<ver>_all.ipk          the LuCI app (architecture independent)
 #   dist/sota-nl_<ver>_<arch>.ipk             the request signing helper, per arch
 # <ver> is PKG_VERSION-rPKG_RELEASE-<commit count>.<git sha> (.dirty with uncommitted changes).
 # Each ipk is debian-binary + control.tar.gz + data.tar.gz, wrapped with ar
 # (or a gzipped tar, like OpenWrt's own ipkg-build, without GNU ar).
+# build-apk.sh does the same for 25.12 and later; both take the files and
+# scripts from scripts/pkg/.
 #
 # Usage: ./build-ipk.sh [--tar]
 #   SOTA_NL_ARCHES="arm_cortex-a15_neon-vfpv4 x86_64" limits the helper builds.
@@ -15,17 +17,9 @@
 set -eu
 
 cd "$(dirname "$0")"
+. scripts/pkg/stage.sh
 
-VERSION=$(sed -n 's/^PKG_VERSION:=//p' Makefile)
-RELEASE=$(sed -n 's/^PKG_RELEASE:=//p' Makefile)
-SHA=$(git rev-parse --short=7 HEAD 2>/dev/null || echo nogit)
-[ -z "$(git status --porcelain 2>/dev/null)" ] || SHA="$SHA.dirty"
-COUNT=$(git rev-list --count HEAD 2>/dev/null || echo 0)
-FULLVER="$VERSION-r$RELEASE-$COUNT.$SHA"
-MAINT="Ioann Mel'nikov <151534349+ellerotta@users.noreply.github.com>"
-NL_ARCHES=${SOTA_NL_ARCHES:-arm_cortex-a15_neon-vfpv4 aarch64_generic x86_64 mipsel_24kc}
-
-outer=ar
+outer="ar"
 [ "${1:-}" = "--tar" ] && outer=tar
 if [ "$outer" = ar ] && ! ar --version 2>/dev/null | grep -q GNU; then
 	outer=tar
@@ -61,6 +55,8 @@ EOF
 }
 
 # pack <dir> <out.ipk>: <dir> holds data/ and control/.
+# TAROPTS is a list of options, split on purpose.
+# shellcheck disable=SC2086
 pack() {
 	d=$1 out=$2
 	(cd "$d/data" && tar $TAROPTS -cf - .) | gzip -9n > "$d/data.tar.gz"
@@ -78,21 +74,13 @@ pack() {
 
 build_luci() {
 	d="$work/luci"
-	mkdir -p "$d/data/www" "$d/control"
-	cp -R root/. "$d/data/"
-	cp -R htdocs/. "$d/data/www/"
-	find "$d/data" -name .DS_Store -delete
-	echo "$FULLVER" > "$d/data/usr/share/sota/version"
-
-	find "$d/data" -type d -exec chmod 0755 {} +
-	find "$d/data" -type f -exec chmod 0644 {} +
-	chmod 0755 "$d/data/etc/init.d/sota" "$d/data/etc/uci-defaults/80_luci-sota" "$d/data/usr/libexec/sota/sota-ctl" "$d/data/usr/libexec/sota/sota-run" "$d/data/usr/libexec/sota/sota-rules"
-	chmod 0600 "$d/data/etc/config/sota"
+	mkdir -p "$d/data" "$d/control"
+	stage_luci "$d/data"
 
 	cat > "$d/control/control" <<EOF
 Package: luci-app-sota
 Version: $FULLVER
-Depends: libc, luci-base, sing-box, curl, kmod-tun, rpcd-mod-ucode, ucode-mod-fs, ucode-mod-uci, sota-nl
+Depends: $(echo "$LUCI_DEPENDS" | sed 's/ /, /g')
 Source: feeds/luci/applications/luci-app-sota
 SourceName: luci-app-sota
 License: MIT
@@ -101,37 +89,22 @@ Section: luci
 Maintainer: $MAINT
 Architecture: all
 Installed-Size: $(( $(du -sk "$d/data" | cut -f1) * 1024 ))
-Description: Sota Connect client (sing-box)
- Connect the router to your own Sota Connect subscription: pick a location,
- full tunnel or proxy server mode, split tunnelling with Sota's lists.
+Description: $LUCI_TITLE
+$(echo "$LUCI_DESC" | sed 's/^/ /')
 EOF
 	echo /etc/config/sota > "$d/control/conffiles"
 	write_scripts "$d/control"
-	cat > "$d/control/postinst-pkg" <<'EOF'
-[ -n "${IPKG_INSTROOT}" ] || {
-	rm -f /tmp/luci-indexcache.*
-	rm -rf /tmp/luci-modulecache/
-	/etc/init.d/rpcd reload 2>/dev/null
-	exit 0
-}
-EOF
+	cp scripts/pkg/luci-app-sota.postinst-pkg "$d/control/postinst-pkg"
 	chmod 0644 "$d/control/control" "$d/control/conffiles" "$d/control/postinst-pkg"
 	pack "$d" "dist/luci-app-sota_${FULLVER}_all.ipk"
 }
 
-# build_nl <opkg arch> <GOARCH> [GO env...]
+# build_nl <opkg arch>
 build_nl() {
-	arch=$1 goarch=$2
-	shift 2
+	arch=$1
 	d="$work/nl-$arch"
-	mkdir -p "$d/data/usr/bin" "$d/data/usr/libexec/sota" "$d/control"
-	(cd nl && env CGO_ENABLED=0 GOOS=linux GOARCH="$goarch" "$@" \
-		go build -trimpath -ldflags "-s -w" -o "$d/data/usr/bin/sota-nl" .)
-	chmod 0755 "$d/data/usr/bin/sota-nl"
-	ln -s ../../bin/sota-nl "$d/data/usr/libexec/sota/sign"
-	ln -s ../../bin/sota-nl "$d/data/usr/libexec/sota/open"
-	ln -s ../../bin/sota-nl "$d/data/usr/libexec/sota/actualize"
-	find "$d/data" -type d -exec chmod 0755 {} +
+	mkdir -p "$d/data" "$d/control"
+	stage_nl "$d/data" "$arch"
 
 	cat > "$d/control/control" <<EOF
 Package: sota-nl
@@ -145,9 +118,8 @@ Section: net
 Maintainer: $MAINT
 Architecture: $arch
 Installed-Size: $(( $(du -sk "$d/data" | cut -f1) * 1024 ))
-Description: Request signing helper for luci-app-sota
- Signs Sota v2 API requests and opens encrypted responses the way the official
- Linux client does, using /etc/sota/brand.json extracted from your own copy of it.
+Description: $NL_TITLE
+$(echo "$NL_DESC" | sed 's/^/ /')
 EOF
 	write_scripts "$d/control"
 	chmod 0644 "$d/control/control"
@@ -156,12 +128,5 @@ EOF
 
 build_luci
 for arch in $NL_ARCHES; do
-	case "$arch" in
-	arm_cortex-a15_neon-vfpv4|arm_cortex-a7_neon-vfpv4|arm_cortex-a9_vfpv3-d16) build_nl "$arch" arm GOARM=7 ;;
-	aarch64_*) build_nl "$arch" arm64 ;;
-	x86_64) build_nl "$arch" amd64 ;;
-	mipsel_*) build_nl "$arch" mipsle GOMIPS=softfloat ;;
-	mips_*) build_nl "$arch" mips GOMIPS=softfloat ;;
-	*) echo "unknown arch $arch" >&2; exit 1 ;;
-	esac
+	build_nl "$arch"
 done

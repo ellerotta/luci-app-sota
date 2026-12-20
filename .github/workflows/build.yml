@@ -13,6 +13,8 @@ env:
   UCODE_COMMIT: 3f64c8089bf3ea4847c96b91df09fbfcaec19e1d
   # the sing-box of OpenWrt 24.10 and of 25.12
   SING_BOX_VERSIONS: 1.12.22 1.13.21
+  # apk-tools 3.0.5, the commit OpenWrt 25.12 builds
+  APK_TOOLS_COMMIT: b5a31c0d865342ad80be10d68f1bb3d3ad9b0866
 
 jobs:
   build:
@@ -62,10 +64,23 @@ jobs:
             PATH="/tmp/sing-box-${v}-linux-amd64:$PATH" ucode tests/adapt_test.uc
           done
 
+      - name: Install apk-tools 3 (for the 25.12 packages)
+        run: |
+          sudo apt-get install -y -qq meson ninja-build libssl-dev zlib1g-dev fakeroot
+          git clone -q https://gitlab.alpinelinux.org/alpine/apk-tools.git /tmp/apk-tools
+          git -C /tmp/apk-tools checkout -q "$APK_TOOLS_COMMIT"
+          meson setup /tmp/apk-tools/build /tmp/apk-tools -Ddocs=disabled -Dhelp=disabled \
+            -Dlua=disabled -Dpython=disabled -Dtests=disabled -Dzstd=disabled \
+            -Durl_backend=wget -Dcrypto_backend=openssl -Ddefault_library=static
+          ninja -C /tmp/apk-tools/build src/apk
+          sudo install -m 0755 /tmp/apk-tools/build/src/apk /usr/local/bin/apk
+          apk --version
+
       - name: Build packages
         run: |
           ./build-ipk.sh
-          cd dist && sha256sum -- *.ipk > SHA256SUMS && cat SHA256SUMS
+          ./build-apk.sh
+          cd dist && sha256sum -- *.ipk *.apk > SHA256SUMS && cat SHA256SUMS
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -91,6 +106,7 @@ jobs:
         with:
           subject-path: |
             dist/*.ipk
+            dist/*.apk
             dist/SHA256SUMS
 
   release:
