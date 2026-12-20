@@ -1562,8 +1562,26 @@ function prestart() {
 	return { ok: true, warnings: g.warnings };
 }
 
+// Removes the redirect routes an earlier sing-box left in the main table
+// (adapt.redirect_leftovers); sota-run calls it before each start.
+function redirect_cleanup() {
+	let n = 0;
+	for (let fam in [ 4, 6 ]) {
+		let r = run(`ip -${fam} route show table all`);
+		if (r.code != 0)
+			continue;
+		for (let rt in adapt.redirect_leftovers(r.out))
+			if (system(`ip -${fam} route del local ${rt.dst} dev ${q(rt.dev)} table main 2>/dev/null`) == 0)
+				n++;
+	}
+	if (n)
+		log(`removed ${n} auto_redirect route(s) an earlier sing-box left in the main table`, 'notice');
+	return { ok: true, removed: n };
+}
+
 function poststop() {
 	tproxy('down');
+	redirect_cleanup();
 	if (fs.access(`${RUN}/podkop-stopped`)) {
 		fs.unlink(`${RUN}/podkop-stopped`);
 		if (system('/etc/init.d/podkop enabled') == 0) {
@@ -1578,5 +1596,6 @@ return {
 	VERSION, CONF, WORK, BOX, conf, api, profile, locations, connect, disconnect, gen, status, ping,
 	test_delay, select, rulesets, rules_update, rules_update_bg, logs, settings_get, settings_set,
 	set_key, forget_key, brand_set, podkop_disable, prestart, poststop, giveup, actualize, set_sync, tproxy,
+	redirect_cleanup,
 	normalize_profile, normalize_locations, classify, iso_to_epoch, emoji_cc, sota_lists
 };

@@ -628,7 +628,23 @@ function lan_device(opts) {
 	return null;
 }
 
+// sing-tun 0.8 (sing-box 1.13) gives auto_redirect a local route to 127.0.0.1
+// and ::1 per interface in a table of its own, picked with int(rand.Uint32()).
+// On 32-bit systems that id is negative half the time, the routes land in the
+// main table, nothing removes them, and the next such start fails with "file
+// exists". Returns those routes from `ip route show table all` (iproute2 or
+// busybox; main-table routes are the ones without a table name):
+// [ { dst, dev } ].
+function redirect_leftovers(text) {
+	let out = [], m;
+	for (let line in split(text ?? '', '\n'))
+		if ((m = match(line, /^local (127\.0\.0\.1|::1) dev ([^ ]+)( |$)/)) && !match(line, / table /) &&
+		    m[2] != 'lo' && match(m[2], IFNAME_RE))
+			push(out, { dst: m[1], dev: m[2] });
+	return out;
+}
+
 return {
 	BASE_VERSION, TPROXY, KNOWN_FINGERPRINTS, PROTOCOLS, parse_version, version_ge, extract, parse_dns,
-	build, tproxy_nft, lan_device
+	build, tproxy_nft, lan_device, redirect_leftovers
 };

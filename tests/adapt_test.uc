@@ -381,6 +381,33 @@ ok(!adapt.version_ge([ 1, 11, 9 ], [ 1, 12 ]), 'version_ge older');
 	eq(adapt.lan_device({ devices: [ 'lo' ], address: '10.0.1.2', ip_addr }), null, 'lan device: none found');
 }
 
+// Redirect routes sing-tun left in the main table (`ip route show table all`).
+{
+	let iproute2 = join('\n', [
+		'default via 192.0.2.1 dev pppoe-wan proto static ',
+		'local 127.0.0.1 dev br-lan table 796908036 scope host ',
+		'local 127.0.0.1 dev pppoe-wan scope host ',
+		'local 127.0.0.1 dev br-lan scope host ',
+		'local 127.0.0.1 dev lo table local proto kernel scope host src 127.0.0.1 ',
+		'local 127.0.0.10 dev br-lan scope host ',
+		'local ::1 dev wl1 metric 1024 pref medium',
+		'local ::1 dev lo table local proto kernel metric 0 pref medium',
+		''
+	]);
+	eq(adapt.redirect_leftovers(iproute2), [
+		{ dst: '127.0.0.1', dev: 'pppoe-wan' }, { dst: '127.0.0.1', dev: 'br-lan' }, { dst: '::1', dev: 'wl1' }
+	], 'redirect leftovers: main table only, not lo, not sing-tun\'s own table');
+	let busybox = join('\n', [
+		'local 127.0.0.1 dev eth0.2 scope host ',
+		'local 127.0.0.1 dev lo table local scope host  src 127.0.0.1 ',
+		'local ::1 dev br-lan  metric 1024 ',
+		'local ::1 dev lo table local  metric 0 '
+	]);
+	eq(adapt.redirect_leftovers(busybox), [ { dst: '127.0.0.1', dev: 'eth0.2' }, { dst: '::1', dev: 'br-lan' } ],
+		'redirect leftovers: busybox ip');
+	eq(adapt.redirect_leftovers(null), [], 'redirect leftovers: no output');
+}
+
 // DNS spec parsing.
 eq(adapt.parse_dns('https://1.1.1.1/dns-query'), { type: 'https', server: '1.1.1.1', path: '/dns-query' }, 'parse_dns https');
 eq(adapt.parse_dns('9.9.9.9'), { type: 'udp', server: '9.9.9.9' }, 'parse_dns bare');
