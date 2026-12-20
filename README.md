@@ -168,7 +168,7 @@ proxy server mode. Sota never edits podkop's config or nft rules and runs its ow
 
 ## Install
 
-Requires OpenWrt 24.10 or newer with sing-box 1.12.
+Requires OpenWrt 24.10 or newer with sing-box 1.12 or 1.13.
 
 ```sh
 opkg update
@@ -186,7 +186,7 @@ so the fw4 drop-in is loaded.
 
 GitHub Actions builds every push to `main`, every pull request and every `v*` tag
 ([workflow](.github/workflows/build.yml)): Go and adapter tests (with ucode as shipped in
-OpenWrt 24.10 and sing-box 1.12 for schema checks), then the LuCI ipk, the four sota-nl ipks and
+OpenWrt 24.10 and sing-box 1.12 and 1.13 for schema checks), then the LuCI ipk, the four sota-nl ipks and
 `SHA256SUMS`.
 
 - Every run keeps the packages as the `packages` artifact on its
