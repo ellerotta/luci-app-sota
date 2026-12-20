@@ -2,6 +2,7 @@
 config sota 'main'
 	option enabled '0'
 	option mode 'tun'
+	option protocol 'auto'
 	option mixed_port '2080'
 	option tun_stack 'gvisor'
 	option listen_lan '1'

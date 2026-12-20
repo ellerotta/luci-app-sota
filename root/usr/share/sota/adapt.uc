@@ -22,6 +22,9 @@ const KNOWN_FINGERPRINTS = {
 	ios: true, android: true, random: true, randomized: true
 };
 
+// Node protocols the user may pin.
+const PROTOCOLS = [ 'auto', 'vless', 'hysteria2' ];
+
 // Fingerprints the fork offers that we deliberately replace.
 const FINGERPRINT_MAP = { qq: 'chrome' };
 
@@ -385,6 +388,11 @@ function extra_excludes(list) {
 //   clash               { port, secret }
 //   log_level           sing-box log level
 //   selected            default member of the 'proxy' selector
+//   protocol            'auto' (default): every node in the urltest group;
+//                       'vless' | 'hysteria2': only that protocol's nodes, when
+//                       the location has any
+//   fingerprint         uTLS fingerprint for nodes that use uTLS; empty keeps
+//                       the server's
 //   bypass              [ cidrs ] sent direct before anything else, as an inline
 //                       rule set: Sota's own servers, so LAN devices running their
 //                       own Sota connection don't end up in a tunnel inside a tunnel
@@ -394,8 +402,33 @@ function build(opts) {
 	let mode = opts.mode == 'proxy' ? 'proxy' : 'tun';
 	let port = +(opts.mixed_port ?? 2080);
 
+	let proxies = opts.proxies, group = opts.group;
+	let proto = opts.protocol ?? 'auto';
+	if (proto != 'auto') {
+		let only = filter(proxies, p => p.type == proto);
+		if (length(only)) {
+			let tags = map(only, p => p.tag);
+			proxies = only;
+			group = { ...group, outbounds: filter(group.outbounds, t => t in tags) };
+			if (!length(group.outbounds))
+				group.outbounds = tags;
+		}
+		else {
+			push(warnings, `protocol: this location has no ${proto} node, using all nodes`);
+		}
+	}
+
+	let fp = opts.fingerprint;
+	if (fp) {
+		if (KNOWN_FINGERPRINTS[fp])
+			proxies = map(proxies, p => p.tls?.utls ?
+				{ ...p, tls: { ...p.tls, utls: { ...p.tls.utls, fingerprint: fp } } } : p);
+		else
+			push(warnings, `fingerprint: unknown '${fp}', keeping the server's`);
+	}
+
 	// Outbounds: selector -> [auto (urltest), nodes...], plus direct.
-	let members = map(opts.proxies, p => p.tag);
+	let members = map(proxies, p => p.tag);
 	let selected = opts.selected;
 	if (selected != 'auto' && !(selected in members))
 		selected = 'auto';
@@ -403,8 +436,8 @@ function build(opts) {
 	let outbounds = [
 		{ type: 'selector', tag: 'proxy', outbounds: [ 'auto', ...members ], default: selected,
 		  interrupt_exist_connections: true },
-		opts.group,
-		...opts.proxies,
+		group,
+		...proxies,
 		{ type: 'direct', tag: 'direct' }
 	];
 
@@ -596,6 +629,6 @@ function lan_device(opts) {
 }
 
 return {
-	BASE_VERSION, TPROXY, parse_version, version_ge, extract, parse_dns,
+	BASE_VERSION, TPROXY, KNOWN_FINGERPRINTS, PROTOCOLS, parse_version, version_ge, extract, parse_dns,
 	build, tproxy_nft, lan_device
 };

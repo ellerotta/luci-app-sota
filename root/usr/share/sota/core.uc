@@ -65,7 +65,7 @@ const DEFAULTS = {
 	dns_remote: 'udp://1.1.1.1', dns_direct: 'udp://77.88.8.8',
 	clash_port: '29090', tun_stack: 'gvisor', tun_mtu: '1500', api_base: '',
 	split: '1', split_mode: 'bypass', bypass_sota: '1', rules_storage: 'tmpfs', rules_interval: '24',
-	lan_tproxy: '1', tproxy_port: '29091', lan_device: ''
+	lan_tproxy: '1', tproxy_port: '29091', lan_device: '', protocol: 'auto', fingerprint: ''
 };
 
 // UCI lists: favourite locations, Sota lists switched off, the user's domains.
@@ -853,6 +853,7 @@ function gen() {
 		tproxy: tp ? { port: +c.tproxy_port } : null,
 		dns: { remote: c.dns_remote, direct: c.dns_direct },
 		split: split_opts, bypass, selected: c.selected, log_level: c.log_level,
+		protocol: c.protocol, fingerprint: c.fingerprint,
 		clash: { port: +c.clash_port, secret: clash_secret() }
 	});
 	push(warnings, ...b.warnings);
@@ -1344,7 +1345,7 @@ function logs(lines) {
 
 const SETTINGS = [ 'mode', 'mixed_port', 'listen_lan', 'stop_podkop', 'log_level', 'dns_remote', 'dns_direct',
                    'tun_stack', 'tun_mtu', 'selected', 'gate_id', 'favorite', 'split', 'split_mode', 'split_off',
-                   'split_domain', 'rules_storage', 'rules_interval', 'bypass_sota' ];
+                   'split_domain', 'rules_storage', 'rules_interval', 'bypass_sota', 'protocol', 'fingerprint' ];
 
 // Settings the UI may read. The access key never leaves the router.
 function settings_get() {
@@ -1390,7 +1391,9 @@ const SETTING_RULES = {
 	split_domain: v => type(v) == 'array' && length(v) <= 500 && every(v, x => match(x, DOMAIN_RE)),
 	rules_storage: v => v in [ 'tmpfs', 'overlay' ],
 	bypass_sota: v => v in [ '0', '1' ],
-	rules_interval: v => match(v, /^\d+$/) && +v >= 1 && +v <= 720
+	rules_interval: v => match(v, /^\d+$/) && +v >= 1 && +v <= 720,
+	protocol: v => v in adapt.PROTOCOLS,
+	fingerprint: v => v == '' || !!adapt.KNOWN_FINGERPRINTS[v]
 };
 
 // Keys that don't change the generated config.

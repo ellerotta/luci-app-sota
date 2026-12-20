@@ -1332,6 +1332,12 @@ return view.extend({
 
 		const netCard = E('section', { 'class': 'sota-card' }, [
 			E('h3', { 'class': 'sota-h' }, _('Network')),
+			field(_('Protocol'), select('protocol', [ [ 'auto', _('Auto') ], [ 'vless', 'VLESS (REALITY)' ], [ 'hysteria2', 'Hysteria2' ] ]),
+				_('Auto tests every node of the location and keeps the first one that answers until another is a lot faster. ' +
+					'Falls back to all nodes when the location has none of the chosen protocol')),
+			field(_('TLS fingerprint'), select('fingerprint', [ [ '', _('As Sota sends it') ], [ 'chrome', 'Chrome' ], [ 'firefox', 'Firefox' ],
+				[ 'safari', 'Safari' ], [ 'edge', 'Edge' ], [ 'ios', 'iOS' ], [ 'android', 'Android' ], [ 'random', _('Random') ] ]),
+				_('The browser a VLESS (REALITY) connection looks like. Hysteria2 does not use it')),
 			field(_('Remote DNS'), text('dns_remote', 'udp://1.1.1.1'), _('Resolves everything that goes through Sota. udp://, tcp://, tls:// or https://')),
 			field(_('Direct DNS'), text('dns_direct', 'udp://77.88.8.8'), _('Resolves what bypasses the tunnel. Must be an IP address')),
 			field(_('Proxy port'), text('mixed_port', '2080'), _('HTTP and SOCKS5 on 127.0.0.1, also used for list downloads')),

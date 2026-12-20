@@ -278,6 +278,45 @@ ok(!adapt.version_ge([ 1, 11, 9 ], [ 1, 12 ]), 'version_ge older');
 	check_config(adapt.build({ ...r, clash: { port: 29090, secret: 'x' } }).config, 'connect-tun');
 }
 
+// Protocol pin and fingerprint override.
+{
+	let r = adapt.extract(json(fixture('connect.json')).configuration, '1.12.22');
+	let tags = (c) => map(filter(c.outbounds, o => !(o.type in [ 'selector', 'urltest', 'direct' ])), o => o.tag);
+
+	let auto = adapt.build({ ...r, protocol: 'auto' }).config;
+	eq(tags(auto), [ 'proxy-1', 'proxy-2' ], 'protocol auto: every node');
+	eq(find(auto.outbounds, 'auto').outbounds, [ 'proxy-1', 'proxy-2' ], 'protocol auto: urltest over every node');
+
+	let v = adapt.build({ ...r, protocol: 'vless', selected: 'proxy-2' });
+	eq(tags(v.config), [ 'proxy-1' ], 'protocol vless: only vless nodes');
+	eq(find(v.config.outbounds, 'auto').outbounds, [ 'proxy-1' ], 'protocol vless: urltest over vless');
+	eq(find(v.config.outbounds, 'proxy').outbounds, [ 'auto', 'proxy-1' ], 'protocol vless: selector members');
+	eq(find(v.config.outbounds, 'proxy').default, 'auto', 'protocol vless: pinned hysteria2 node falls back');
+	eq(length(v.warnings), 0, 'protocol vless: no warning');
+	check_config(v.config, 'protocol-vless');
+
+	let h = adapt.build({ ...r, protocol: 'hysteria2' }).config;
+	eq(tags(h), [ 'proxy-2' ], 'protocol hysteria2: only hysteria2 nodes');
+	eq(find(h.outbounds, 'auto').outbounds, [ 'proxy-2' ], 'protocol hysteria2: urltest over hysteria2');
+	eq(r.group.outbounds, [ 'proxy-1', 'proxy-2' ], 'protocol: extracted group left alone');
+	check_config(h, 'protocol-hysteria2');
+
+	let only_h = { ...r, proxies: [ find(r.proxies, 'proxy-2') ], group: { ...r.group, outbounds: [ 'proxy-2' ] } };
+	let miss = adapt.build({ ...only_h, protocol: 'vless' });
+	eq(tags(miss.config), [ 'proxy-2' ], 'protocol missing at location: every node kept');
+	ok(has_warning(miss.warnings, /no vless node/), 'protocol missing at location: reported');
+
+	let f = adapt.build({ ...r, fingerprint: 'firefox' });
+	eq(find(f.config.outbounds, 'proxy-1').tls.utls, { enabled: true, fingerprint: 'firefox' }, 'fingerprint: utls node overridden');
+	ok(find(f.config.outbounds, 'proxy-2').tls.utls == null, 'fingerprint: node without utls untouched');
+	eq(r.proxies[0].tls.utls.fingerprint, 'chrome', 'fingerprint: extracted node left alone');
+	check_config(f.config, 'fingerprint-firefox');
+
+	let bad = adapt.build({ ...r, fingerprint: 'qq' });
+	eq(find(bad.config.outbounds, 'proxy-1').tls.utls.fingerprint, 'chrome', 'fingerprint: unknown value ignored');
+	ok(has_warning(bad.warnings, /fingerprint: unknown 'qq'/), 'fingerprint: unknown value reported');
+}
+
 // Full tunnel without auto_redirect: LAN traffic through a tproxy inbound.
 {
 	let r = adapt.extract(json(fixture('connect.json')).configuration, '1.12.22');
