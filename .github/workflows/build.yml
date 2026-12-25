@@ -67,7 +67,8 @@ jobs:
       - name: Install apk-tools 3 (for the 25.12 packages)
         run: |
           sudo apt-get install -y -qq meson ninja-build libssl-dev zlib1g-dev fakeroot
-          git clone -q https://gitlab.alpinelinux.org/alpine/apk-tools.git /tmp/apk-tools
+          # Alpine's own mirror: their GitLab turns the runners away now and then
+          git clone -q https://github.com/alpinelinux/apk-tools.git /tmp/apk-tools
           git -C /tmp/apk-tools checkout -q "$APK_TOOLS_COMMIT"
           meson setup /tmp/apk-tools/build /tmp/apk-tools -Ddocs=disabled -Dhelp=disabled \
             -Dlua=disabled -Dpython=disabled -Dtests=disabled -Dzstd=disabled \
